@@ -2,41 +2,41 @@ package com.chadyi.c1pro.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,12 +46,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import com.chadyi.c1pro.ui.AppViewModel
+import com.chadyi.c1pro.ui.components.GroupedSection
+import com.chadyi.c1pro.ui.components.GroupedSwitchRow
+import com.chadyi.c1pro.ui.components.InsetDivider
+import com.chadyi.c1pro.ui.components.PillTag
+import com.chadyi.c1pro.ui.components.SegmentedPillBar
+import com.chadyi.c1pro.ui.components.StatusDot
 import com.chadyi.c1pro.ui.theme.AppColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,64 +79,80 @@ fun DeviceScreen(
 
     var pendingDeletePenSession by remember { mutableStateOf<C1ProProtocol.PenRecordingSession?>(null) }
 
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) viewModel.importFromUsbFolder(uri)
     }
-
-    val singleFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val singleFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importSingleAudioFile(uri)
     }
+
+    val isReady = telemetry.connectionState == BleConnectionState.READY
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(AppColors.Background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // ---- 1. C1 Pro BLE Connection & Telemetry ----
+        item {
+            Text("设备", style = MaterialTheme.typography.headlineSmall)
+        }
+
+        // ---- 1. Hero C1 Pro Hardware Card ----
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = AppColors.Surface,
-                border = BorderStroke(1.dp, AppColors.Border)
+                shape = RoundedCornerShape(20.dp),
+                color = AppColors.Surface
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = telemetry.deviceName.ifBlank { "搜狗 AI 录音笔 C1 Pro" },
-                                style = MaterialTheme.typography.titleMedium
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (isReady) AppColors.Ink else AppColors.SurfaceMuted),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = null,
+                                tint = if (isReady) Color.White else AppColors.TextSecondary,
+                                modifier = Modifier.size(22.dp)
                             )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = telemetry.deviceName.ifBlank { "搜狗 C1 Pro" },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                StatusDot(if (isReady) AppColors.SuccessGreen else AppColors.TextTertiary)
+                            }
                             Text(
                                 text = telemetry.statusMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (telemetry.connectionState == BleConnectionState.READY) {
-                                    AppColors.SuccessGreen
-                                } else {
-                                    AppColors.TextSecondary
-                                }
+                                color = AppColors.TextSecondary
                             )
                         }
-                        if (telemetry.connectionState == BleConnectionState.READY) {
-                            OutlinedButton(onClick = { viewModel.disconnectPen() }) {
-                                Text("断开")
-                            }
-                        } else {
-                            Button(
-                                onClick = {
+
+                        Button(
+                            onClick = {
+                                if (isReady) {
+                                    viewModel.disconnectPen()
+                                } else {
                                     onRequestPermissions()
                                     if (telemetry.connectionState == BleConnectionState.SCANNING) {
                                         viewModel.stopBleScan()
@@ -135,19 +160,27 @@ fun DeviceScreen(
                                         viewModel.startBleScan()
                                     }
                                 }
-                            ) {
-                                Icon(Icons.Outlined.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (telemetry.connectionState == BleConnectionState.SCANNING) "停止扫描" else "扫描设备")
-                            }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isReady) AppColors.SurfaceMuted else AppColors.Ink,
+                                contentColor = if (isReady) AppColors.Ink else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isReady -> "断开"
+                                    telemetry.connectionState == BleConnectionState.SCANNING -> "停止"
+                                    else -> "扫描"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                     }
 
-                    // Quick reconnect button if last device known
-                    if (telemetry.connectionState == BleConnectionState.DISCONNECTED &&
-                        settings.hardwareSettings.lastDeviceAddress.isNotBlank()
-                    ) {
-                        OutlinedButton(
+                    if (!isReady && settings.hardwareSettings.lastDeviceAddress.isNotBlank()) {
+                        Surface(
                             onClick = {
                                 onRequestPermissions()
                                 viewModel.connectPen(
@@ -155,81 +188,107 @@ fun DeviceScreen(
                                     settings.hardwareSettings.lastDeviceName
                                 )
                             },
+                            shape = RoundedCornerShape(12.dp),
+                            color = AppColors.SurfaceMuted,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("重连上次设备 (${settings.hardwareSettings.lastDeviceAddress})")
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Outlined.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp), tint = AppColors.Ink)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "一键重连 ${settings.hardwareSettings.lastDeviceAddress}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppColors.Ink
+                                )
+                            }
                         }
                     }
 
-                    // Scanned BLE list
-                    if (scanned.isNotEmpty() && telemetry.connectionState != BleConnectionState.READY) {
-                        HorizontalDivider(color = AppColors.Border)
-                        scanned.forEach { dev ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(dev.name, style = MaterialTheme.typography.titleSmall)
-                                    Text("${dev.address} · 信号 ${dev.rssi} dBm", style = MaterialTheme.typography.bodySmall)
-                                }
-                                TextButton(onClick = { viewModel.connectPen(dev.address, dev.name) }) {
-                                    Text("连接")
+                    if (scanned.isNotEmpty() && !isReady) {
+                        Column {
+                            scanned.forEachIndexed { idx, dev ->
+                                if (idx > 0) InsetDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { viewModel.connectPen(dev.address, dev.name) }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(dev.name, style = MaterialTheme.typography.titleSmall)
+                                        Text("${dev.address} · ${dev.rssi} dBm", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    PillTag(text = "连接", bgColor = AppColors.Ink, textColor = Color.White)
                                 }
                             }
                         }
                     }
 
-                    // Live telemetry metrics when connected
-                    if (telemetry.connectionState == BleConnectionState.READY) {
-                        HorizontalDivider(color = AppColors.Border)
+                    if (isReady) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppColors.Background)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            MetricItem(
-                                label = "电量",
-                                value = if (telemetry.batteryPercent >= 0) {
-                                    "${telemetry.batteryPercent}%" + if (telemetry.isCharging) " (充电中)" else ""
-                                } else "--"
-                            )
+                            val batText = if (telemetry.batteryPercent >= 0) {
+                                "${telemetry.batteryPercent}%" + if (telemetry.isCharging) " 充" else ""
+                            } else "--"
                             val freeGb = telemetry.freeStorageKb / (1024.0 * 1024.0)
                             val totalGb = telemetry.totalStorageKb / (1024.0 * 1024.0)
-                            MetricItem(
-                                label = "剩余空间",
-                                value = if (telemetry.uDiskMounted) "U盘占用中" else "%.1f / %.1f GB".format(freeGb, totalGb)
-                            )
-                            MetricItem(
-                                label = "固件",
-                                value = telemetry.firmwareVersion.ifBlank { "--" }
-                            )
+                            val storeText = if (telemetry.uDiskMounted) "U盘中" else "%.1f/%.0fGB".format(freeGb, totalGb)
+                            MetricCol("电量", batText)
+                            MetricCol("剩余空间", storeText)
+                            MetricCol("固件", telemetry.firmwareVersion.ifBlank { "--" })
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
+                            Surface(
                                 onClick = { viewModel.refreshPenStatus() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = AppColors.SurfaceMuted,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("刷新状态")
+                                Row(
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppColors.Ink)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("刷新状态", style = MaterialTheme.typography.labelMedium, color = AppColors.Ink)
+                                }
                             }
-                            OutlinedButton(
+                            Surface(
                                 onClick = { viewModel.syncPenTime() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = AppColors.SurfaceMuted,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("同步时间")
+                                Row(
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppColors.Ink)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("同步时间", style = MaterialTheme.typography.labelMedium, color = AppColors.Ink)
+                                }
                             }
                         }
                     } else {
                         Text(
-                            text = "首次配对提示：先关机，长按电源键约 5 秒至蓝灯闪烁进入配对模式；App 连接提示确认时短按一下电源键即可永久绑定当前本地 Token (${settings.hardwareSettings.bindToken})。",
+                            text = "首次绑定：关机后长按电源键 5 秒至蓝灯闪烁 -> 点击扫描连接 -> 提示确认时短按电源键即可永久绑定。",
                             style = MaterialTheme.typography.bodySmall,
                             color = AppColors.TextTertiary
                         )
@@ -238,254 +297,160 @@ fun DeviceScreen(
             }
         }
 
-        // ---- 2. Pen Hardware Controls (when READY) ----
-        if (telemetry.connectionState == BleConnectionState.READY) {
+        // ---- 2. Pen On-Device Sessions (when connected) ----
+        if (isReady) {
             item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = AppColors.Surface,
-                    border = BorderStroke(1.dp, AppColors.Border)
+                GroupedSection(
+                    title = "笔内录音（${telemetry.penSessions.size} 条 · 蓝牙同步）",
+                    footer = if (telemetry.uDiskMounted) "当前处于 USB U盘模式，请拔线读取或用下方 USB 导入。" else null
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("机身录音参数", style = MaterialTheme.typography.titleMedium)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("录音指示灯", style = MaterialTheme.typography.bodyLarge)
-                                Text("控制机身录音时是否亮灯提示", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Switch(
-                                checked = telemetry.recLed == 1,
-                                onCheckedChange = { checked ->
-                                    viewModel.updatePenHardwareSettings(
-                                        recLed = if (checked) 1 else 0,
-                                        recScene = telemetry.recScene,
-                                        recMode = telemetry.recMode
-                                    )
-                                }
-                            )
-                        }
-
-                        Text("拾音场景", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1 to "会议/通用", 2 to "访谈", 3 to "演讲", 4 to "音乐").forEach { (id, label) ->
-                                FilterChip(
-                                    selected = telemetry.recScene == id,
-                                    onClick = {
-                                        viewModel.updatePenHardwareSettings(telemetry.recLed, id, telemetry.recMode)
-                                    },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-
-                        Text("录音模式", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(0 to "标准模式", 1 to "高清模式").forEach { (mode, label) ->
-                                FilterChip(
-                                    selected = telemetry.recMode == mode,
-                                    onClick = {
-                                        viewModel.updatePenHardwareSettings(telemetry.recLed, telemetry.recScene, mode)
-                                    },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- 3. Pen On-Device Recordings List (BLE Sync) ----
-            item {
-                Text(
-                    text = "笔内录音文件 (${telemetry.penSessions.size}) · 蓝牙同步约 40 KB/s",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = AppColors.TextSecondary
-                )
-            }
-
-            downloadProgress?.let { dp ->
-                if (!dp.isFinished) {
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = AppColors.PrimaryContainer
-                        ) {
+                    downloadProgress?.let { dp ->
+                        if (!dp.isFinished) {
                             Column(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val pct = if (dp.totalBytes > 0) (dp.receivedBytes * 100 / dp.totalBytes) else 0
-                                Text(
-                                    text = "正在同步会话 #${dp.sessionId}：$pct% (${dp.receivedBytes / 1024} / ${dp.totalBytes / 1024} KB)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AppColors.Primary
-                                )
+                                Text("同步中 #$pct% (${dp.receivedBytes / 1024} / ${dp.totalBytes / 1024} KB)", style = MaterialTheme.typography.labelMedium)
                                 LinearProgressIndicator(
                                     progress = { (dp.receivedBytes.toFloat() / dp.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
+                                    color = AppColors.Ink
                                 )
                             }
+                            InsetDivider()
                         }
                     }
-                }
-            }
 
-            if (telemetry.penSessions.isEmpty()) {
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = AppColors.Surface,
-                        border = BorderStroke(1.dp, AppColors.Border)
-                    ) {
+                    if (telemetry.penSessions.isEmpty()) {
                         Text(
-                            text = if (telemetry.uDiskMounted) {
-                                "当前处于 USB U盘模式，笔内文件列表需拔掉 USB 后通过蓝牙读取，或直接用下方 USB OTG 导入。"
-                            } else {
-                                "笔内暂无待同步的录音文件"
-                            },
-                            modifier = Modifier.padding(14.dp),
+                            text = "笔内暂无录音文件",
+                            modifier = Modifier.padding(16.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = AppColors.TextTertiary
                         )
-                    }
-                }
-            } else {
-                items(telemetry.penSessions, key = { it.sessionId }) { session ->
-                    val timeLabel = remember(session.sessionId) {
-                        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-                            .format(Date(session.sessionId.toLong() * 1000L))
-                    }
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = AppColors.Surface,
-                        border = BorderStroke(1.dp, AppColors.Border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(timeLabel, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "约 ${HighlightPromptBuilder.formatTimestamp(session.estimatedDurationSec * 1000L)} · ${"%.2f".format(session.fileSizeBytes / (1024.0 * 1024.0))} MB (.AVO)",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                    } else {
+                        telemetry.penSessions.forEachIndexed { idx, session ->
+                            if (idx > 0) InsetDivider()
+                            val timeLabel = remember(session.sessionId) {
+                                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                    .format(Date(session.sessionId.toLong() * 1000L))
                             }
-                            IconButton(onClick = { viewModel.downloadPenSession(session) }) {
-                                Icon(Icons.Outlined.Download, contentDescription = "蓝牙同步并解码", tint = AppColors.Primary)
-                            }
-                            IconButton(onClick = { pendingDeletePenSession = session }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除笔端文件", tint = AppColors.DangerRed)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(timeLabel, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "${HighlightPromptBuilder.formatTimestamp(session.estimatedDurationSec * 1000L)} · ${"%.1f".format(session.fileSizeBytes / (1024.0 * 1024.0))} MB",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                IconButton(onClick = { viewModel.downloadPenSession(session) }) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "下载", modifier = Modifier.size(19.dp), tint = AppColors.Ink)
+                                }
+                                IconButton(onClick = { pendingDeletePenSession = session }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(19.dp), tint = AppColors.TextTertiary)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // ---- 4. Wi-Fi Fast Transfer Server ----
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = AppColors.Surface,
-                border = BorderStroke(1.dp, AppColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Outlined.Wifi, contentDescription = null, tint = AppColors.AccentTeal)
-                            Text("Wi-Fi 快传服务 (端口 8081)", style = MaterialTheme.typography.titleMedium)
+            // ---- 3. Pen Hardware Settings ----
+            item {
+                GroupedSection(title = "机身拾音参数") {
+                    GroupedSwitchRow(
+                        title = "录音指示灯",
+                        subtitle = "录音期间机身灯亮起提示",
+                        checked = telemetry.recLed == 1,
+                        onCheckedChange = { checked ->
+                            viewModel.updatePenHardwareSettings(if (checked) 1 else 0, telemetry.recScene, telemetry.recMode)
                         }
-                        Switch(
-                            checked = wifiState.isServerRunning,
-                            onCheckedChange = { viewModel.toggleWifiFastTransferServer() }
-                        )
-                    }
-                    Text(wifiState.lastMessageSummary, style = MaterialTheme.typography.bodySmall)
-                    wifiState.batteryVoltageMv?.let { mv ->
-                        Text(
-                            text = "实测电池电压：${mv} mV (${"%.2f".format(mv / 1000.0)} V)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AppColors.AccentTeal
-                        )
-                    }
-                    Text(
-                        text = "使用方式：开启开关 -> 待机下短按录音笔电源键开启热点 -> 手机连上笔热点（密码为机身完整 16 位 SN 号），笔端将自动连入本机 8081 端口。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppColors.TextTertiary
                     )
+                    InsetDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("拾音场景", style = MaterialTheme.typography.bodyMedium, color = AppColors.Ink)
+                        SegmentedPillBar(
+                            options = listOf("会议", "访谈", "演讲", "音乐"),
+                            selectedIndex = (telemetry.recScene - 1).coerceIn(0, 3),
+                            onSelected = { idx ->
+                                viewModel.updatePenHardwareSettings(telemetry.recLed, idx + 1, telemetry.recMode)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    InsetDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("录音质量", style = MaterialTheme.typography.bodyMedium, color = AppColors.Ink)
+                        SegmentedPillBar(
+                            options = listOf("标准模式", "高清模式"),
+                            selectedIndex = telemetry.recMode.coerceIn(0, 1),
+                            onSelected = { idx ->
+                                viewModel.updatePenHardwareSettings(telemetry.recLed, telemetry.recScene, idx)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
 
-        // ---- 5. USB-C OTG / Local Audio Import ----
+        // ---- 4. Fast Transfer & USB OTG Import ----
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = AppColors.Surface,
-                border = BorderStroke(1.dp, AppColors.Border)
+            GroupedSection(
+                title = "高速导入与 Wi-Fi 快传",
+                footer = "数小时长录音建议直接用 USB-C 线接入手机，点上方选 RECORD 目录秒速导入。"
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { folderPicker.launch(null) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Outlined.Usb, contentDescription = null, tint = AppColors.Primary)
-                        Text("USB-C OTG U盘极速导入", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("USB-C U盘批量导入", style = MaterialTheme.typography.bodyLarge)
+                        Text("选择 C1 Pro U盘中的 RECORD 文件夹", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(
-                        text = "超大长录音（如 5 小时会议）推荐直接用数据线将 C1 Pro 接入手机，选择 U 盘里的 RECORD 文件夹或单个 .WAV / .AVO 文件，App 自动解码导入本地库并支持离线转写。",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = { folderPicker.launch(null) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("选 RECORD 目录")
-                        }
-                        OutlinedButton(
-                            onClick = { singleFilePicker.launch(arrayOf("*/*")) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("导入单个文件")
-                        }
-                    }
+                    PillTag(text = "打开", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
                 }
+                InsetDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { singleFilePicker.launch(arrayOf("*/*")) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Usb, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("导入单个音频文件", style = MaterialTheme.typography.bodyLarge)
+                        Text("支持 .WAV 或 C1 Pro 原生 .AVO（自动 Opus 解码）", style = MaterialTheme.typography.bodySmall)
+                    }
+                    PillTag(text = "选择", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
+                }
+                InsetDivider()
+                GroupedSwitchRow(
+                    title = "Wi-Fi 快传服务 (端口 8081)",
+                    subtitle = wifiState.batteryVoltageMv?.let { "${wifiState.lastMessageSummary} · ${it}mV" } ?: wifiState.lastMessageSummary,
+                    checked = wifiState.isServerRunning,
+                    onCheckedChange = { viewModel.toggleWifiFastTransferServer() }
+                )
             }
         }
     }
@@ -493,13 +458,13 @@ fun DeviceScreen(
     pendingDeletePenSession?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeletePenSession = null },
-            title = { Text("删除录音笔上的文件") },
-            text = { Text("确认永久删除 C1 Pro 机内会话 #${target.sessionId}（约 ${"%.2f".format(target.fileSizeBytes / (1024.0 * 1024.0))} MB）？建议先确认已同步到手机本地。") },
+            title = { Text("删除笔内文件") },
+            text = { Text("确认永久删除 C1 Pro 机内会话 #${target.sessionId}？") },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.deletePenSession(target.sessionId)
                     pendingDeletePenSession = null
-                }) { Text("永久删除", color = AppColors.DangerRed) }
+                }) { Text("删除", color = AppColors.DangerRed) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeletePenSession = null }) { Text("取消") }
@@ -509,9 +474,9 @@ fun DeviceScreen(
 }
 
 @Composable
-private fun MetricItem(label: String, value: String) {
+private fun MetricCol(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
-        Text(value, style = MaterialTheme.typography.titleSmall)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = AppColors.TextTertiary)
+        Text(value, style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace)
     }
 }

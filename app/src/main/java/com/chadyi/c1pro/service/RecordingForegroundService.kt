@@ -5,9 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,11 +26,12 @@ import com.chadyi.c1pro.MainActivity
 import com.chadyi.c1pro.R
 
 /**
- * Keeps BLE Opus streaming & live ASR alive when the screen is locked or app is backgrounded.
- * Features:
- * 1. Persistent notification with direct "标记重点" and "停止录音" action buttons.
- * 2. MediaSessionCompat + VolumeProviderCompat so pressing physical Volume Up / Down while
- *    the screen is off triggers an instant timestamped highlight bookmark with haptic feedback!
+ * Keeps BLE Opus streaming & live ASR alive in background / screen-off.
+ * Bulletproof volume-key blind highlight capture using three complementary hooks:
+ * 1. Silent looping AudioTrack + active MediaSessionCompat + VolumeProviderCompat (official Android screen-off hook).
+ * 2. Dynamic VOLUME_CHANGED_ACTION BroadcastReceiver fallback for OEM ROMs (MIUI/HyperOS/ColorOS/EMUI)
+ *    with automatic volume restoration so pressing Volume Up/Down marks a highlight cleanly.
+ * 3. Foreground Activity.dispatchKeyEvent in MainActivity when app is visible.
  */
 class RecordingForegroundService : Service() {
 
@@ -38,11 +45,43 @@ class RecordingForegroundService : Service() {
         const val ACTION_UPDATE_COUNT = "com.chadyi.c1pro.action.UPDATE_HIGHLIGHT_COUNT"
         const val EXTRA_VOLUME_KEY_ENABLED = "extra_volume_key_enabled"
         const val EXTRA_HIGHLIGHT_COUNT = "extra_highlight_count"
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSessionCompat? = null
+    private var silentAudioTrack: AudioTrack? = null
+    private var volumeReceiverRegistered = false
+    private var savedMusicVolume: Int = -1
+    private var ignoreNextVolumeBroadcastUntilMs: Long = 0L
     private var highlightCount: Int = 0
+
+    private val volumeBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != VOLUME_CHANGED_ACTION) return
+            val now = System.currentTimeMillis()
+            if (now < ignoreNextVolumeBroadcastUntilMs) return
+
+            val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+            val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
+            val oldVol = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
+            if (streamType == AudioManager.STREAM_MUSIC && newVol != oldVol && newVol >= 0) {
+                val app = application as? C1ProApplication
+                if (app?.sessionCoordinator?.state?.value?.isRecording == true) {
+                    app.sessionCoordinator.markHighlight(label = "重点", triggerSource = "VOLUME_KEY")
+                    // Restore original volume quietly so user's media volume doesn't drift
+                    if (savedMusicVolume >= 0) {
+                        ignoreNextVolumeBroadcastUntilMs = System.currentTimeMillis() + 600L
+                        try {
+                            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,15 +105,12 @@ class RecordingForegroundService : Service() {
                 }
                 acquireWakeLock()
                 if (volumeKeyEnabled) {
-                    setupVolumeKeyMediaSession()
+                    setupVolumeKeyHooks()
                 }
             }
 
             ACTION_MARK_HIGHLIGHT -> {
-                app?.sessionCoordinator?.markHighlight(
-                    label = "重点",
-                    triggerSource = "NOTIFICATION"
-                )
+                app?.sessionCoordinator?.markHighlight(label = "重点", triggerSource = "NOTIFICATION")
             }
 
             ACTION_UPDATE_COUNT -> {
@@ -96,50 +132,116 @@ class RecordingForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun setupVolumeKeyMediaSession() {
-        releaseMediaSession()
+    private fun setupVolumeKeyHooks() {
+        releaseVolumeKeyHooks()
         val app = application as? C1ProApplication ?: return
-        val session = MediaSessionCompat(this, "C1ProHighlightVolumeKey")
-        session.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setState(PlaybackStateCompat.STATE_PLAYING, 0L, 1.0f)
-                .setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE)
+
+        // Save current media volume (nudge off 0/max edge by 1 so hardware volume button always emits a delta)
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            savedMusicVolume = cur.coerceIn(1, (max - 1).coerceAtLeast(1))
+        } catch (_: Exception) {
+            savedMusicVolume = -1
+        }
+
+        // 1. Tiny silent looping AudioTrack so Android actually grants screen-off MediaSession priority
+        try {
+            val sampleRate = 8000
+            val silentPcm = ByteArray(sampleRate) // 0.5s of pure silence (zeros)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(silentPcm.size)
+                .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
-        )
-        val volumeProvider = object : VolumeProviderCompat(VOLUME_CONTROL_RELATIVE, 100, 50) {
-            override fun onAdjustVolume(direction: Int) {
-                if (direction != 0) {
-                    app.sessionCoordinator.markHighlight(
-                        label = "重点",
-                        triggerSource = "VOLUME_KEY"
-                    )
+            track.write(silentPcm, 0, silentPcm.size)
+            track.setLoopPoints(0, silentPcm.size / 2, -1)
+            track.setVolume(0f)
+            track.play()
+            silentAudioTrack = track
+        } catch (_: Exception) {
+        }
+
+        // 2. Active MediaSessionCompat with VolumeProviderCompat
+        try {
+            val session = MediaSessionCompat(this, "C1ProHighlightVolumeKey")
+            session.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_PLAYING, 0L, 1.0f)
+                    .setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE)
+                    .build()
+            )
+            val volumeProvider = object : VolumeProviderCompat(VOLUME_CONTROL_RELATIVE, 100, 50) {
+                override fun onAdjustVolume(direction: Int) {
+                    if (direction != 0) {
+                        app.sessionCoordinator.markHighlight(label = "重点", triggerSource = "VOLUME_KEY")
+                    }
                 }
             }
+            session.setPlaybackToRemote(volumeProvider)
+            session.isActive = true
+            mediaSession = session
+        } catch (_: Exception) {
         }
-        session.setPlaybackToRemote(volumeProvider)
-        session.isActive = true
-        mediaSession = session
+
+        // 3. Fallback VOLUME_CHANGED_ACTION broadcast receiver for aggressive OEM ROMs
+        try {
+            val filter = IntentFilter(VOLUME_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(volumeBroadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(volumeBroadcastReceiver, filter)
+            }
+            volumeReceiverRegistered = true
+        } catch (_: Exception) {
+        }
     }
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "C1ProOpen::RecordingWakeLock").apply {
-            acquire(6 * 60 * 60 * 1000L) // up to 6 hours
+            acquire(6 * 60 * 60 * 1000L)
         }
     }
 
-    private fun releaseMediaSession() {
+    private fun releaseVolumeKeyHooks() {
+        if (volumeReceiverRegistered) {
+            try {
+                unregisterReceiver(volumeBroadcastReceiver)
+            } catch (_: Exception) {
+            }
+            volumeReceiverRegistered = false
+        }
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
         } catch (_: Exception) {
         }
         mediaSession = null
+        try {
+            silentAudioTrack?.stop()
+            silentAudioTrack?.release()
+        } catch (_: Exception) {
+        }
+        silentAudioTrack = null
     }
 
     private fun releaseResources() {
-        releaseMediaSession()
+        releaseVolumeKeyHooks()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -187,7 +289,7 @@ class RecordingForegroundService : Service() {
         )
 
         val content = if (markedCount > 0) {
-            "已标记 $markedCount 处重点 · 按音量键或点下方按钮继续打点"
+            "已标记 $markedCount 处重点 · 按手机音量键或点下方按钮继续打点"
         } else {
             "正在实时采集与转写 · 按手机音量键可息屏盲标重点"
         }

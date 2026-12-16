@@ -9,30 +9,43 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+/**
+ * Minimalist editorial light design palette inspired by Orca / Linear / Apple Voice Memos.
+ * Restrained monochrome ink with purposeful semantic accents only.
+ */
 object AppColors {
-    val Background = Color(0xFFF8FAFC)
+    val Background = Color(0xFFF6F6F8)
     val Surface = Color(0xFFFFFFFF)
-    val SurfaceMuted = Color(0xFFF1F5F9)
-    val Border = Color(0xFFE2E8F0)
-    val TextPrimary = Color(0xFF0F172A)
-    val TextSecondary = Color(0xFF475569)
-    val TextTertiary = Color(0xFF94A3B8)
-    val Primary = Color(0xFF2563EB)
-    val PrimaryContainer = Color(0xFFEFF6FF)
+    val SurfaceMuted = Color(0xFFEEEEF1)
+    val Hairline = Color(0xFFE7E8EC)
+    val Border = Color(0xFFE7E8EC)
+
+    val Ink = Color(0xFF111214)
+    val TextPrimary = Color(0xFF111214)
+    val TextSecondary = Color(0xFF565B66)
+    val TextTertiary = Color(0xFF8F95A3)
+
+    // Primary interactive accent is crisp Obsidian Ink; link/speaker uses restrained Cobalt
+    val Primary = Color(0xFF111214)
+    val PrimaryContainer = Color(0xFFEEEEF1)
+    val LinkBlue = Color(0xFF2563EB)
+    val LinkBlueBg = Color(0xFFEFF6FF)
     val AccentTeal = Color(0xFF0F766E)
-    val HighlightAmber = Color(0xFFD97706)
-    val HighlightAmberBg = Color(0xFFFFFBEB)
-    val SuccessGreen = Color(0xFF059669)
-    val SuccessGreenBg = Color(0xFFECFDF5)
+
+    val HighlightAmber = Color(0xFFC27803)
+    val HighlightAmberBg = Color(0xFFFEF8EC)
+    val SuccessGreen = Color(0xFF16A34A)
+    val SuccessGreenBg = Color(0xFFECFDF3)
     val DangerRed = Color(0xFFDC2626)
     val DangerRedBg = Color(0xFFFEF2F2)
+    val RecordCrimson = Color(0xFFE5484D)
 }
 
 private val LightColorScheme = lightColorScheme(
-    primary = AppColors.Primary,
+    primary = AppColors.Ink,
     onPrimary = Color.White,
-    primaryContainer = AppColors.PrimaryContainer,
-    onPrimaryContainer = AppColors.Primary,
+    primaryContainer = AppColors.SurfaceMuted,
+    onPrimaryContainer = AppColors.Ink,
     secondary = AppColors.AccentTeal,
     onSecondary = Color.White,
     tertiary = AppColors.HighlightAmber,
@@ -43,17 +56,25 @@ private val LightColorScheme = lightColorScheme(
     onSurface = AppColors.TextPrimary,
     surfaceVariant = AppColors.SurfaceMuted,
     onSurfaceVariant = AppColors.TextSecondary,
-    outline = AppColors.Border,
-    outlineVariant = AppColors.Border,
+    outline = AppColors.Hairline,
+    outlineVariant = AppColors.Hairline,
     error = AppColors.DangerRed,
     onError = Color.White
 )
 
 private val AppTypography = Typography(
+    headlineSmall = TextStyle(
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.4).sp,
+        color = AppColors.TextPrimary
+    ),
     titleLarge = TextStyle(
         fontSize = 20.sp,
-        lineHeight = 28.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp,
         color = AppColors.TextPrimary
     ),
     titleMedium = TextStyle(
@@ -70,7 +91,7 @@ private val AppTypography = Typography(
     ),
     bodyLarge = TextStyle(
         fontSize = 15.sp,
-        lineHeight = 22.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.Normal,
         color = AppColors.TextPrimary
     ),
@@ -82,13 +103,18 @@ private val AppTypography = Typography(
     ),
     bodySmall = TextStyle(
         fontSize = 12.sp,
-        lineHeight = 18.sp,
+        lineHeight = 17.sp,
         fontWeight = FontWeight.Normal,
         color = AppColors.TextTertiary
     ),
     labelMedium = TextStyle(
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
         fontWeight = FontWeight.Medium
     )
 )

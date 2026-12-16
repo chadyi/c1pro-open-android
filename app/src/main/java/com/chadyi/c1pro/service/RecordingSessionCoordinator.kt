@@ -9,6 +9,7 @@ import android.os.VibratorManager
 import com.chadyi.c1pro.asr.AsrEngineFactory
 import com.chadyi.c1pro.asr.AsrEvent
 import com.chadyi.c1pro.asr.StreamingAsrClient
+import com.chadyi.c1pro.audio.DoubleTapDetector
 import com.chadyi.c1pro.audio.OpusFrameDecoder
 import com.chadyi.c1pro.audio.WavFileWriter
 import com.chadyi.c1pro.data.db.AppDatabase
@@ -80,6 +81,7 @@ class RecordingSessionCoordinator(
     private var wavWriter: WavFileWriter? = null
     private var avoStream: FileOutputStream? = null
     private var opusDecoder: OpusFrameDecoder? = null
+    private var doubleTapDetector: DoubleTapDetector? = null
     private var asrClient: StreamingAsrClient? = null
     private var bleAudioJob: Job? = null
     private var asrEventJob: Job? = null
@@ -145,6 +147,11 @@ class RecordingSessionCoordinator(
             wavWriter = WavFileWriter(wavFile, sampleRate = 16000, channels = 1)
             avoStream = avoFile?.let { FileOutputStream(it) }
             opusDecoder = OpusFrameDecoder()
+            doubleTapDetector = if (settings.highlightSettings.doubleTapPenEnabled) {
+                DoubleTapDetector(settings.highlightSettings.doubleTapSensitivity)
+            } else {
+                null
+            }
             startWallClockMs = System.currentTimeMillis()
 
             _state.value = LiveRecordingUiState(
@@ -253,6 +260,9 @@ class RecordingSessionCoordinator(
                         for (frame in frames) {
                             wavWriter?.writePcm(frame.monoPcm16Le)
                             asrClient?.feedPcm(frame.monoPcm16Le)
+                            if (doubleTapDetector?.feedPcm16Le(frame.monoPcm16Le) == true) {
+                                markHighlight(label = "重点", triggerSource = "PEN_TAP")
+                            }
                             if (frame.rmsNormalized > peak) peak = frame.rmsNormalized
                         }
                         pushAmplitude(peak)
@@ -264,6 +274,9 @@ class RecordingSessionCoordinator(
                 if (!_state.value.isRecording) return@start
                 wavWriter?.writePcm(pcm)
                 asrClient?.feedPcm(pcm)
+                if (doubleTapDetector?.feedPcm16Le(pcm) == true) {
+                    markHighlight(label = "重点", triggerSource = "PEN_TAP")
+                }
                 pushAmplitude(rms)
             }
             if (!started) {

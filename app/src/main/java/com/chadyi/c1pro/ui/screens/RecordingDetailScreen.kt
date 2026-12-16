@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -40,23 +41,19 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,18 +63,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chadyi.c1pro.data.db.HighlightEntity
 import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import com.chadyi.c1pro.ui.AppViewModel
+import com.chadyi.c1pro.ui.components.InsetDivider
+import com.chadyi.c1pro.ui.components.MarkdownSummaryView
+import com.chadyi.c1pro.ui.components.PillTag
+import com.chadyi.c1pro.ui.components.SegmentedPillBar
 import com.chadyi.c1pro.ui.theme.AppColors
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecordingDetailScreen(
     recordingId: Long,
@@ -108,7 +113,7 @@ fun RecordingDetailScreen(
     val rec = recording
     if (rec == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("正在加载录音...", color = AppColors.TextTertiary)
+            Text("正在加载...", color = AppColors.TextTertiary)
         }
         return
     }
@@ -123,486 +128,205 @@ fun RecordingDetailScreen(
             .fillMaxSize()
             .background(AppColors.Background)
     ) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = rec.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1
-                )
-            },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                }
-            },
-            actions = {
-                IconButton(onClick = {
-                    renameInput = rec.title
-                    showRenameDialog = true
-                }) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "重命名")
-                }
-                IconButton(onClick = {
-                    scope.launch {
-                        val intent = viewModel.buildShareMarkdownIntent(recordingId)
-                        if (intent != null) {
-                            context.startActivity(Intent.createChooser(intent, "导出会议纪要 Markdown"))
-                        }
-                    }
-                }) {
-                    Icon(Icons.Outlined.Share, contentDescription = "导出分享")
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = AppColors.Surface)
-        )
-
-        // Compact Audio Player Strip
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = AppColors.Surface
+        // ---- Clean Minimal Top Bar ----
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(AppColors.Surface)
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = { viewModel.audioPlayer.togglePlay(rec.wavFilePath) }
-                    ) {
-                        Icon(
-                            imageVector = if (isCurrentPlayingFile && playback.isPlaying) {
-                                Icons.Outlined.Pause
-                            } else {
-                                Icons.Outlined.PlayArrow
-                            },
-                            contentDescription = "播放或暂停",
-                            tint = AppColors.Primary
-                        )
-                    }
-                    Text(
-                        text = HighlightPromptBuilder.formatTimestamp(currentPosMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Slider(
-                        value = (currentPosMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f),
-                        onValueChange = { frac ->
-                            val target = (frac * totalDurMs).toLong()
-                            if (isCurrentPlayingFile) {
-                                viewModel.audioPlayer.seekTo(target)
-                            } else {
-                                viewModel.audioPlayer.playFile(rec.wavFilePath, target)
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = HighlightPromptBuilder.formatTimestamp(totalDurMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    TextButton(
-                        onClick = {
-                            val next = when {
-                                playback.speed < 1.2f -> 1.25f
-                                playback.speed < 1.45f -> 1.5f
-                                playback.speed < 1.9f -> 2.0f
-                                else -> 1.0f
-                            }
-                            viewModel.audioPlayer.setSpeed(next)
-                        },
-                        contentPadding = PaddingValues(horizontal = 4.dp)
-                    ) {
-                        Text("${playback.speed}x", style = MaterialTheme.typography.labelMedium)
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = AppColors.Ink)
+            }
+            Text(
+                text = rec.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = {
+                renameInput = rec.title
+                showRenameDialog = true
+            }) {
+                Icon(Icons.Outlined.Edit, contentDescription = "重命名", modifier = Modifier.size(19.dp), tint = AppColors.TextSecondary)
+            }
+            IconButton(onClick = {
+                scope.launch {
+                    val intent = viewModel.buildShareMarkdownIntent(recordingId)
+                    if (intent != null) {
+                        context.startActivity(Intent.createChooser(intent, "导出会议纪要 Markdown"))
                     }
                 }
+            }) {
+                Icon(Icons.Outlined.Share, contentDescription = "导出", modifier = Modifier.size(19.dp), tint = AppColors.TextSecondary)
             }
         }
-        HorizontalDivider(color = AppColors.Border)
 
-        // Sub-tabs: AI Summary | Transcript | Highlights
-        TabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = AppColors.Surface,
-            contentColor = AppColors.Primary
+        // ---- Segmented Mode Switcher ----
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(AppColors.Surface)
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
         ) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("AI 纪要") })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("转写 (${segments.size})") })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("重点 (${highlights.size})") })
+            SegmentedPillBar(
+                options = listOf("AI 纪要", "转写 (${segments.size})", "重点 (${highlights.size})"),
+                selectedIndex = selectedTab,
+                onSelected = { selectedTab = it },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = AppColors.Hairline)
 
-        when (selectedTab) {
-            // ---- TAB 0: AI MEETING SUMMARY ----
-            0 -> {
-                val isGeneratingHere = summaryState.recordingId == recordingId && summaryState.isGenerating
-                val displayMarkdown = when {
-                    isGeneratingHere -> summaryState.streamingText
-                    summaryState.recordingId == recordingId && summaryState.streamingText.isNotBlank() -> summaryState.streamingText
-                    else -> rec.summaryMarkdown
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Template chips
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(settings.promptTemplates) { tpl ->
-                            FilterChip(
-                                selected = selectedTemplateId == tpl.id,
-                                onClick = { selectedTemplateId = tpl.id },
-                                label = { Text(tpl.name, style = MaterialTheme.typography.labelMedium) }
-                            )
-                        }
+        // ---- Tab Content Body ----
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            when (selectedTab) {
+                // TAB 0: RENDERED AI SUMMARY
+                0 -> {
+                    val isGeneratingHere = summaryState.recordingId == recordingId && summaryState.isGenerating
+                    val displayMarkdown = when {
+                        isGeneratingHere -> summaryState.streamingText
+                        summaryState.recordingId == recordingId && summaryState.streamingText.isNotBlank() -> summaryState.streamingText
+                        else -> rec.summaryMarkdown
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                if (isGeneratingHere) {
-                                    viewModel.cancelSummaryGeneration()
-                                } else {
-                                    viewModel.generateSummary(recordingId, selectedTemplateId)
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (isGeneratingHere) "停止生成"
-                                else if (displayMarkdown.isBlank()) "生成重点优先纪要"
-                                else "重新生成纪要"
-                            )
-                        }
-
-                        if (displayMarkdown.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("MeetingSummary", displayMarkdown))
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制")
-                            }
-                        }
-                    }
-
-                    if (isGeneratingHere) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-
-                    if (summaryState.recordingId == recordingId && !summaryState.error.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AppColors.DangerRedBg
-                        ) {
-                            Text(
-                                text = summaryState.error!!,
-                                modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppColors.DangerRed
-                            )
-                        }
-                    }
-
-                    Surface(
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        color = AppColors.Surface,
-                        border = BorderStroke(1.dp, AppColors.Border)
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (displayMarkdown.isBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "使用模型：${settings.activeLlmProvider().name} / ${settings.activeLlmProvider().model}\n" +
-                                        "当前已收录 ${highlights.size} 处重点标记，点击上方按钮将按提示词模板流式生成结构化纪要。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = AppColors.TextTertiary
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(settings.promptTemplates) { tpl ->
+                                val active = selectedTemplateId == tpl.id
+                                PillTag(
+                                    text = tpl.name,
+                                    bgColor = if (active) AppColors.Ink else AppColors.Surface,
+                                    textColor = if (active) Color.White else AppColors.TextSecondary,
+                                    onClick = { selectedTemplateId = tpl.id }
                                 )
                             }
-                        } else {
-                            Column(
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (isGeneratingHere) viewModel.cancelSummaryGeneration()
+                                    else viewModel.generateSummary(recordingId, selectedTemplateId)
+                                },
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .weight(1f)
+                                    .height(42.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Ink)
                             ) {
-                                if (rec.summaryModelUsed.isNotBlank()) {
-                                    Text(
-                                        text = "模型：${rec.summaryModelUsed}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AppColors.TextTertiary
-                                    )
-                                }
-                                SelectionContainer {
-                                    Text(
-                                        text = displayMarkdown,
-                                        style = MaterialTheme.typography.bodyLarge
-                                    )
-                                }
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGeneratingHere) "停止生成"
+                                    else if (displayMarkdown.isBlank()) "生成会议纪要"
+                                    else "重新生成",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
-                        }
-                    }
-                }
-            }
 
-            // ---- TAB 1: FULL TRANSCRIPT ----
-            1 -> {
-                val isTranscribingHere = batchState.recordingId == recordingId && batchState.isRunning
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.transcribeRecordingOffline(recordingId) },
-                            enabled = !isTranscribingHere,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Outlined.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (segments.isEmpty()) "转写" else "重转写", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.runLocalVoiceprintOnRecording(recordingId) },
-                            enabled = !voiceprintRunning && segments.isNotEmpty(),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Outlined.PersonOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (voiceprintRunning) "识别中..." else "声纹识别", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { showAddHighlightDialog = true },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("标重点", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    if (isTranscribingHere || voiceprintRunning) {
-                        LinearProgressIndicator(
-                            progress = { if (isTranscribingHere) batchState.progress.coerceIn(0.05f, 1f) else 0.5f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    if (segments.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "尚无转写文本。可点击上方「离线全量转写」，将使用当前设置的批量引擎（${settings.activeBatchAsr().name}）自动切片识别。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AppColors.TextTertiary
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp)
-                        ) {
-                            items(segments, key = { it.id }) { seg ->
-                                val nearHighlight = highlights.any { hl ->
-                                    kotlin.math.abs(hl.timestampMs - seg.startMs) <= 15_000L
-                                }
+                            if (displayMarkdown.isNotBlank()) {
                                 Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { viewModel.audioPlayer.playFile(rec.wavFilePath, seg.startMs) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (nearHighlight) AppColors.HighlightAmberBg else AppColors.Surface,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (nearHighlight) AppColors.HighlightAmber.copy(alpha = 0.35f) else AppColors.Border
-                                    )
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("MeetingSummary", displayMarkdown))
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = AppColors.Surface,
+                                    modifier = Modifier.height(42.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = HighlightPromptBuilder.formatTimestamp(seg.startMs),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    color = AppColors.TextTertiary
-                                                )
-                                                Surface(
-                                                    onClick = { speakerDialogSegment = seg },
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = AppColors.PrimaryContainer
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.PersonOutline,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(12.dp),
-                                                            tint = AppColors.Primary
-                                                        )
-                                                        Text(
-                                                            text = seg.speakerLabel.ifBlank { "指派说话人" },
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = AppColors.Primary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (nearHighlight) {
-                                                Text(
-                                                    text = "重点附近",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = AppColors.HighlightAmber
-                                                )
-                                            }
-                                        }
-                                        Text(text = seg.text, style = MaterialTheme.typography.bodyLarge)
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppColors.Ink)
+                                        Text("复制", style = MaterialTheme.typography.labelMedium, color = AppColors.Ink)
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // ---- TAB 2: HIGHLIGHT ANCHORS ----
-            2 -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showAddHighlightDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("在当前播放位置 (${HighlightPromptBuilder.formatTimestamp(currentPosMs)}) 添加重点")
-                    }
-
-                    if (highlights.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "本条录音还没有重点标记。录音中可按手机音量键盲标，也可回听时随时补充。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AppColors.TextTertiary
+                        if (isGeneratingHere) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = AppColors.Ink
                             )
                         }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp)
-                        ) {
-                            items(highlights, key = { it.id }) { hl ->
-                                val contextSnippet = HighlightPromptBuilder.buildHighlightSnippet(
-                                    highlight = hl,
-                                    segments = segments,
-                                    beforeSec = settings.highlightSettings.contextBeforeSec,
-                                    afterSec = settings.highlightSettings.contextAfterSec
+
+                        if (summaryState.recordingId == recordingId && !summaryState.error.isNullOrBlank()) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = AppColors.DangerRedBg) {
+                                Text(
+                                    text = summaryState.error!!,
+                                    modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppColors.DangerRed
                                 )
-                                Surface(
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                            color = AppColors.Surface
+                        ) {
+                            if (displayMarkdown.isBlank()) {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { viewModel.audioPlayer.playFile(rec.wavFilePath, hl.timestampMs) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = AppColors.Surface,
-                                    border = BorderStroke(1.dp, AppColors.HighlightAmber.copy(alpha = 0.45f))
+                                        .fillMaxSize()
+                                        .padding(28.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "[${HighlightPromptBuilder.formatTimestamp(hl.timestampMs)}] ${hl.label}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = AppColors.HighlightAmber
-                                            )
-                                            Row {
-                                                IconButton(
-                                                    onClick = { editingHighlight = hl },
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
-                                                }
-                                                IconButton(
-                                                    onClick = { viewModel.deleteHighlight(hl.id) },
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Outlined.DeleteOutline,
-                                                        contentDescription = "删除",
-                                                        modifier = Modifier.size(16.dp),
-                                                        tint = AppColors.DangerRed
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (hl.note.isNotBlank()) {
-                                            Text(
-                                                text = "备注：${hl.note}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = AppColors.TextPrimary
-                                            )
-                                        }
+                                        Text("尚未生成会议纪要", style = MaterialTheme.typography.titleSmall, color = AppColors.Ink)
                                         Text(
-                                            text = contextSnippet,
+                                            text = "当前模型：${settings.activeLlmProvider().name} · ${settings.activeLlmProvider().model}（含 ${highlights.size} 处重点加权）",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = AppColors.TextSecondary
+                                            color = AppColors.TextTertiary
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (rec.summaryModelUsed.isNotBlank()) {
+                                        Text(
+                                            text = rec.summaryModelUsed,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AppColors.TextTertiary
+                                        )
+                                    }
+                                    SelectionContainer {
+                                        MarkdownSummaryView(
+                                            markdown = displayMarkdown,
+                                            onTimestampClick = { ms -> viewModel.audioPlayer.playFile(rec.wavFilePath, ms) }
                                         )
                                     }
                                 }
@@ -610,11 +334,315 @@ fun RecordingDetailScreen(
                         }
                     }
                 }
+
+                // TAB 1: EDITORIAL TRANSCRIPT
+                1 -> {
+                    val isTranscribingHere = batchState.recordingId == recordingId && batchState.isRunning
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CompactActionPill(
+                                icon = Icons.Outlined.Subtitles,
+                                label = if (segments.isEmpty()) "转写" else "重转写",
+                                enabled = !isTranscribingHere,
+                                onClick = { viewModel.transcribeRecordingOffline(recordingId) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactActionPill(
+                                icon = Icons.Outlined.PersonOutline,
+                                label = if (voiceprintRunning) "识别中..." else "声纹识别",
+                                enabled = !voiceprintRunning && segments.isNotEmpty(),
+                                onClick = { viewModel.runLocalVoiceprintOnRecording(recordingId) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactActionPill(
+                                icon = Icons.Outlined.BookmarkAdd,
+                                label = "标重点",
+                                enabled = true,
+                                onClick = { showAddHighlightDialog = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (isTranscribingHere || voiceprintRunning) {
+                            LinearProgressIndicator(
+                                progress = { if (isTranscribingHere) batchState.progress.coerceIn(0.05f, 1f) else 0.5f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = AppColors.Ink
+                            )
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                            color = AppColors.Surface
+                        ) {
+                            if (segments.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(28.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "尚无转写内容，点击上方「转写」将使用 ${settings.activeBatchAsr().name} 自动处理。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AppColors.TextTertiary
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(vertical = 8.dp)
+                                ) {
+                                    itemsIndexed(segments, key = { _, seg -> seg.id }) { idx, seg ->
+                                        if (idx > 0) InsetDivider()
+                                        val nearHighlight = highlights.any { hl ->
+                                            kotlin.math.abs(hl.timestampMs - seg.startMs) <= 15_000L
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(if (nearHighlight) AppColors.HighlightAmberBg.copy(alpha = 0.55f) else Color.Transparent)
+                                                .clickable { viewModel.audioPlayer.playFile(rec.wavFilePath, seg.startMs) }
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (nearHighlight) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(3.dp)
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(AppColors.HighlightAmber)
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = HighlightPromptBuilder.formatTimestamp(seg.startMs),
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = AppColors.TextTertiary
+                                                    )
+                                                    PillTag(
+                                                        text = seg.speakerLabel.ifBlank { "指派说话人" },
+                                                        bgColor = AppColors.LinkBlueBg,
+                                                        textColor = AppColors.LinkBlue,
+                                                        onClick = { speakerDialogSegment = seg }
+                                                    )
+                                                }
+                                                Text(text = seg.text, style = MaterialTheme.typography.bodyLarge)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: HIGHLIGHTS TIMELINE
+                2 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CompactActionPill(
+                            icon = Icons.Outlined.BookmarkAdd,
+                            label = "在当前播放位置 (${HighlightPromptBuilder.formatTimestamp(currentPosMs)}) 添加重点",
+                            enabled = true,
+                            onClick = { showAddHighlightDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            shape = RoundedCornerShape(18.dp),
+                            color = AppColors.Surface
+                        ) {
+                            if (highlights.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(28.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "暂无重点标记。录音中按音量键或回听时随时点上方添加。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AppColors.TextTertiary
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(vertical = 8.dp)
+                                ) {
+                                    itemsIndexed(highlights, key = { _, hl -> hl.id }) { idx, hl ->
+                                        if (idx > 0) InsetDivider()
+                                        val contextSnippet = HighlightPromptBuilder.buildHighlightSnippet(
+                                            highlight = hl,
+                                            segments = segments,
+                                            beforeSec = settings.highlightSettings.contextBeforeSec,
+                                            afterSec = settings.highlightSettings.contextAfterSec
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { viewModel.audioPlayer.playFile(rec.wavFilePath, hl.timestampMs) }
+                                                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp)
+                                                    .width(3.dp)
+                                                    .height(36.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(AppColors.HighlightAmber)
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = HighlightPromptBuilder.formatTimestamp(hl.timestampMs),
+                                                        fontSize = 12.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = AppColors.HighlightAmber
+                                                    )
+                                                    PillTag(
+                                                        text = hl.label,
+                                                        bgColor = AppColors.HighlightAmberBg,
+                                                        textColor = AppColors.HighlightAmber
+                                                    )
+                                                }
+                                                if (hl.note.isNotBlank()) {
+                                                    Text(text = hl.note, style = MaterialTheme.typography.bodyMedium, color = AppColors.Ink)
+                                                }
+                                                Text(
+                                                    text = contextSnippet,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = AppColors.TextSecondary,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(onClick = { editingHighlight = hl }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp), tint = AppColors.TextTertiary)
+                                            }
+                                            IconButton(onClick = { viewModel.deleteHighlight(hl.id) }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(16.dp), tint = AppColors.TextTertiary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Sticky Minimalist Bottom Audio Player Dock ----
+        HorizontalDivider(thickness = 0.5.dp, color = AppColors.Hairline)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = AppColors.Surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = { viewModel.audioPlayer.togglePlay(rec.wavFilePath) },
+                    shape = CircleShape,
+                    color = AppColors.Ink,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isCurrentPlayingFile && playback.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            contentDescription = "播放或暂停",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = HighlightPromptBuilder.formatTimestamp(currentPosMs),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = AppColors.TextSecondary
+                )
+                Slider(
+                    value = (currentPosMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac ->
+                        val target = (frac * totalDurMs).toLong()
+                        if (isCurrentPlayingFile) viewModel.audioPlayer.seekTo(target)
+                        else viewModel.audioPlayer.playFile(rec.wavFilePath, target)
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = AppColors.Ink,
+                        activeTrackColor = AppColors.Ink,
+                        inactiveTrackColor = AppColors.SurfaceMuted
+                    )
+                )
+                Text(
+                    text = HighlightPromptBuilder.formatTimestamp(totalDurMs),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = AppColors.TextTertiary
+                )
+                PillTag(
+                    text = "${playback.speed}x",
+                    onClick = {
+                        val next = when {
+                            playback.speed < 1.2f -> 1.25f
+                            playback.speed < 1.45f -> 1.5f
+                            playback.speed < 1.9f -> 2.0f
+                            else -> 1.0f
+                        }
+                        viewModel.audioPlayer.setSpeed(next)
+                    }
+                )
             }
         }
     }
 
-    // Rename Recording Dialog
+    // Rename Dialog
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
@@ -664,19 +692,8 @@ fun RecordingDetailScreen(
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = labelText,
-                        onValueChange = { labelText = it },
-                        label = { Text("标签") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = noteText,
-                        onValueChange = { noteText = it },
-                        label = { Text("备注（可选）") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("标签") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = noteText, onValueChange = { noteText = it }, label = { Text("备注（可选）") }, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -747,20 +764,14 @@ fun RecordingDetailScreen(
                     FilterChip(
                         selected = enrollAsVoiceprint,
                         onClick = { enrollAsVoiceprint = !enrollAsVoiceprint },
-                        label = { Text("同时将本句语音录入为该人本地声纹样本") }
+                        label = { Text("同时将本句语音录入为该人声纹样本") }
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     if (enrollAsVoiceprint) {
-                        viewModel.enrollSpeakerFromSegment(
-                            recordingId = recordingId,
-                            segment = seg,
-                            speakerName = speakerName,
-                            existingProfileId = selectedProfileId,
-                            applyToAllMatching = applyToAllSame
-                        )
+                        viewModel.enrollSpeakerFromSegment(recordingId, seg, speakerName, selectedProfileId, applyToAllSame)
                     } else if (applyToAllSame && seg.speakerLabel.isNotBlank()) {
                         viewModel.renameAllMatchingSpeaker(recordingId, seg.speakerLabel, speakerName, selectedProfileId)
                     } else {
@@ -773,5 +784,43 @@ fun RecordingDetailScreen(
                 TextButton(onClick = { speakerDialogSegment = null }) { Text("取消") }
             }
         )
+    }
+}
+
+@Composable
+private fun CompactActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(999.dp),
+        color = AppColors.Surface
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = if (enabled) AppColors.Ink else AppColors.TextTertiary
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) AppColors.Ink else AppColors.TextTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

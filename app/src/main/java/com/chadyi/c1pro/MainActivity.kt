@@ -8,15 +8,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -28,7 +38,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chadyi.c1pro.ui.AppViewModel
 import com.chadyi.c1pro.ui.screens.DeviceScreen
@@ -45,7 +59,7 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Permissions checked lazily when actions run */ }
+    ) { /* Permissions requested dynamically */ }
 
     private fun requestRequiredPermissions() {
         val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -62,19 +76,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Intercepts physical Volume Up / Volume Down keys while the app is in foreground during recording,
-     * providing instant one-press highlight bookmarking without changing system volume.
+     * Intercepts physical Volume Up / Down keys BEFORE Compose or system volume UI consumes them.
      */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        val isVolKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isVolKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
         if (isVolKey &&
             viewModel.liveState.value.isRecording &&
             viewModel.settings.value.highlightSettings.volumeKeyEnabled
         ) {
-            viewModel.markLiveHighlight(label = "重点", triggerSource = "VOLUME_KEY")
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                viewModel.markLiveHighlight(label = "重点", triggerSource = "VOLUME_KEY")
+            }
             return true
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,8 +110,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (openDetailId != null) {
-                    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
-                        androidx.compose.foundation.layout.Box(modifier = Modifier.padding(padding)) {
+                    Scaffold(
+                        containerColor = AppColors.Background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) }
+                    ) { padding ->
+                        Box(modifier = Modifier.padding(padding)) {
                             RecordingDetailScreen(
                                 recordingId = openDetailId!!,
                                 viewModel = viewModel,
@@ -109,35 +127,13 @@ class MainActivity : ComponentActivity() {
                         containerColor = AppColors.Background,
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
-                            NavigationBar(containerColor = AppColors.Surface) {
-                                NavigationBarItem(
-                                    selected = selectedTab == 0,
-                                    onClick = { selectedTab = 0 },
-                                    icon = { Icon(Icons.Outlined.Mic, contentDescription = null) },
-                                    label = { Text("录音") }
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == 1,
-                                    onClick = { selectedTab = 1 },
-                                    icon = { Icon(Icons.Outlined.Description, contentDescription = null) },
-                                    label = { Text("记录") }
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == 2,
-                                    onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Outlined.Bluetooth, contentDescription = null) },
-                                    label = { Text("设备") }
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == 3,
-                                    onClick = { selectedTab = 3 },
-                                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                                    label = { Text("设置") }
-                                )
-                            }
+                            MinimalBottomBar(
+                                selectedIndex = selectedTab,
+                                onSelect = { selectedTab = it }
+                            )
                         }
                     ) { innerPadding ->
-                        androidx.compose.foundation.layout.Box(modifier = Modifier.padding(innerPadding)) {
+                        Box(modifier = Modifier.padding(innerPadding)) {
                             when (selectedTab) {
                                 0 -> RecordScreen(
                                     viewModel = viewModel,
@@ -157,6 +153,64 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private data class NavTab(val label: String, val icon: ImageVector)
+
+@androidx.compose.runtime.Composable
+private fun MinimalBottomBar(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val tabs = listOf(
+        NavTab("录音", Icons.Outlined.Mic),
+        NavTab("记录", Icons.Outlined.Description),
+        NavTab("设备", Icons.Outlined.Bluetooth),
+        NavTab("设置", Icons.Outlined.Settings)
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppColors.Surface)
+            .navigationBarsPadding()
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = AppColors.Hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { idx, tab ->
+                val active = idx == selectedIndex
+                val tint = if (active) AppColors.Ink else AppColors.TextTertiary
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(idx) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        modifier = Modifier.size(22.dp),
+                        tint = tint
+                    )
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = tint
+                    )
                 }
             }
         }

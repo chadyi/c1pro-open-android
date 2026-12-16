@@ -66,6 +66,8 @@ data class PromptTemplate(
 @Serializable
 data class HighlightSettings(
     val volumeKeyEnabled: Boolean = true,
+    val doubleTapPenEnabled: Boolean = false,
+    val doubleTapSensitivity: Float = 0.6f,
     val hapticFeedback: Boolean = true,
     val contextBeforeSec: Int = 15,
     val contextAfterSec: Int = 30,
