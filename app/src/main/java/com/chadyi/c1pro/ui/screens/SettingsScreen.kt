@@ -226,7 +226,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                 subtitle = "APK 不预装大模型；按需下载 sherpa-onnx 离线模型（SenseVoice / Paraformer / Parakeet / Whisper / CAM++ 声纹）即可完全脱离网络使用"
             ) {
                 Text("下载镜像加速", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "https://gh-proxy.org/" to "国内加速 (gh-proxy)",
                         "" to "GitHub 官方直连"
