@@ -67,8 +67,15 @@ import com.chadyi.c1pro.data.settings.AsrProviderConfig
 import com.chadyi.c1pro.data.settings.LlmApiFormat
 import com.chadyi.c1pro.data.settings.LlmProviderConfig
 import com.chadyi.c1pro.data.settings.PromptTemplate
+import com.chadyi.c1pro.localmodel.LocalModelCategory
+import com.chadyi.c1pro.localmodel.ModelCatalog
+import com.chadyi.c1pro.localmodel.ModelInstallStage
 import com.chadyi.c1pro.ui.AppViewModel
 import com.chadyi.c1pro.ui.theme.AppColors
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Stop
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -78,6 +85,9 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val speakers by viewModel.speakerProfiles.collectAsStateWithLifecycle()
+    val modelStatuses by viewModel.modelStatuses.collectAsStateWithLifecycle()
+    val enrollingName by viewModel.enrollingSpeakerName.collectAsStateWithLifecycle()
+    val enrollCountdown by viewModel.enrollCountdownSec.collectAsStateWithLifecycle()
 
     var editingLlm by remember { mutableStateOf<LlmProviderConfig?>(null) }
     var editingAsr by remember { mutableStateOf<AsrProviderConfig?>(null) }
@@ -190,7 +200,8 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                 onClick = { viewModel.updateAppSettings { it.copy(activeStreamingAsrId = asr.id) } },
                                 label = { Text("设为实时流式引擎", style = MaterialTheme.typography.labelMedium) }
                             )
-                            if (asr.engineType == AsrEngineType.OPENAI_CHUNK_STREAMING ||
+                            if (asr.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE ||
+                                asr.engineType == AsrEngineType.OPENAI_CHUNK_STREAMING ||
                                 asr.engineType == AsrEngineType.CUSTOM_OPENAI_BATCH
                             ) {
                                 FilterChip(
@@ -198,6 +209,190 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     onClick = { viewModel.updateAppSettings { it.copy(activeBatchAsrId = asr.id) } },
                                     label = { Text("设为离线文件引擎", style = MaterialTheme.typography.labelMedium) }
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 2.5 On-Demand Offline Models & Voiceprint Download Center ----
+        item {
+            val lm = settings.localModelSettings
+            var mirrorInput by remember(lm.downloadMirrorPrefix) { mutableStateOf(lm.downloadMirrorPrefix) }
+
+            SettingsCard(
+                title = "离线模型下载中心（App 内按需下载）",
+                subtitle = "APK 不预装大模型；按需下载 sherpa-onnx 离线模型（SenseVoice / Paraformer / Parakeet / Whisper / CAM++ 声纹）即可完全脱离网络使用"
+            ) {
+                Text("下载镜像加速", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "https://gh-proxy.org/" to "国内加速 (gh-proxy)",
+                        "" to "GitHub 官方直连"
+                    ).forEach { (prefix, label) ->
+                        FilterChip(
+                            selected = lm.downloadMirrorPrefix == prefix,
+                            onClick = {
+                                mirrorInput = prefix
+                                viewModel.updateAppSettings {
+                                    it.copy(localModelSettings = it.localModelSettings.copy(downloadMirrorPrefix = prefix))
+                                }
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = mirrorInput,
+                    onValueChange = { mirrorInput = it },
+                    label = { Text("自定义下载镜像前缀（留空为 GitHub 直连）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        viewModel.updateAppSettings {
+                            it.copy(localModelSettings = it.localModelSettings.copy(downloadMirrorPrefix = mirrorInput.trim()))
+                        }
+                    }
+                ) {
+                    Text("保存镜像配置")
+                }
+
+                listOf(
+                    LocalModelCategory.VAD to "1. 语音断句 VAD（离线流式必备，<1MB）",
+                    LocalModelCategory.OFFLINE_ASR to "2. 离线语音识别模型（Spokenly 同款 + 中文精选）",
+                    LocalModelCategory.VOICEPRINT to "3. 本地声纹识别模型（说话人具名 & 聚类）"
+                ).forEach { (cat, sectionTitle) ->
+                    HorizontalDivider(color = AppColors.Border)
+                    Text(sectionTitle, style = MaterialTheme.typography.titleSmall, color = AppColors.Primary)
+
+                    ModelCatalog.allModels.filter { it.category == cat }.forEach { spec ->
+                        val st = modelStatuses[spec.id]
+                        val stage = st?.stage ?: ModelInstallStage.NOT_INSTALLED
+                        val isActiveAsr = cat == LocalModelCategory.OFFLINE_ASR && lm.activeOfflineAsrModelId == spec.id
+                        val isActiveVp = cat == LocalModelCategory.VOICEPRINT && lm.activeVoiceprintModelId == spec.id
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isActiveAsr || isActiveVp) AppColors.PrimaryContainer.copy(alpha = 0.45f) else AppColors.Background,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isActiveAsr || isActiveVp) AppColors.Primary.copy(alpha = 0.5f) else AppColors.Border
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val recBadge = if (spec.recommended) " [推荐]" else ""
+                                        Text("${spec.name}$recBadge", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "约 ${spec.sizeMb} MB · ${spec.description}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+
+                                when (stage) {
+                                    ModelInstallStage.DOWNLOADING, ModelInstallStage.EXTRACTING -> {
+                                        val pct = ((st?.progress ?: 0f) * 100).toInt()
+                                        val detail = if (stage == ModelInstallStage.EXTRACTING) {
+                                            "正在解压 ONNX 模型文件..."
+                                        } else {
+                                            val dlMb = (st?.downloadedBytes ?: 0L) / (1024f * 1024f)
+                                            val totMb = (st?.totalBytes ?: 1L) / (1024f * 1024f)
+                                            "下载中 $pct% (${"%.1f".format(dlMb)} / ${"%.1f".format(totMb)} MB)"
+                                        }
+                                        Text(detail, style = MaterialTheme.typography.bodySmall, color = AppColors.Primary)
+                                        LinearProgressIndicator(
+                                            progress = { (st?.progress ?: 0f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        TextButton(onClick = { viewModel.cancelLocalModelDownload(spec.id) }) {
+                                            Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("取消下载", color = AppColors.DangerRed)
+                                        }
+                                    }
+
+                                    ModelInstallStage.INSTALLED -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "已下载 (${"%.1f".format(st?.installedSizeMb ?: spec.sizeMb.toFloat())} MB)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = AppColors.SuccessGreen
+                                            )
+                                            Spacer(Modifier.weight(1f))
+                                            if (cat == LocalModelCategory.OFFLINE_ASR) {
+                                                FilterChip(
+                                                    selected = isActiveAsr,
+                                                    onClick = {
+                                                        viewModel.updateAppSettings {
+                                                            it.copy(
+                                                                localModelSettings = it.localModelSettings.copy(activeOfflineAsrModelId = spec.id),
+                                                                activeStreamingAsrId = "local_sherpa_offline",
+                                                                activeBatchAsrId = "local_sherpa_offline"
+                                                            )
+                                                        }
+                                                    },
+                                                    label = { Text(if (isActiveAsr) "使用中" else "启用此模型") }
+                                                )
+                                            } else if (cat == LocalModelCategory.VOICEPRINT) {
+                                                FilterChip(
+                                                    selected = isActiveVp,
+                                                    onClick = {
+                                                        viewModel.updateAppSettings {
+                                                            it.copy(
+                                                                localModelSettings = it.localModelSettings.copy(activeVoiceprintModelId = spec.id),
+                                                                speakerSettings = it.speakerSettings.copy(localVoiceprintEnabled = true)
+                                                            )
+                                                        }
+                                                    },
+                                                    label = { Text(if (isActiveVp) "声纹使用中" else "启用此声纹") }
+                                                )
+                                            }
+                                            IconButton(onClick = { viewModel.deleteLocalModel(spec.id) }) {
+                                                Icon(
+                                                    Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "删除模型",
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = AppColors.DangerRed
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    ModelInstallStage.NOT_INSTALLED, ModelInstallStage.ERROR -> {
+                                        if (stage == ModelInstallStage.ERROR && !st?.errorMessage.isNullOrBlank()) {
+                                            Text(
+                                                text = st!!.errorMessage!!,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AppColors.DangerRed
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.downloadLocalModel(spec.id) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (stage == ModelInstallStage.ERROR) "重新下载" else "下载模型")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -322,16 +517,39 @@ fun SettingsScreen(viewModel: AppViewModel) {
             }
         }
 
-        // ---- 5. Speaker Management & Phase-2 Voiceprint Foundation ----
+        // ---- 5. Speaker Management & Local Voiceprint Recognition ----
         item {
             SettingsCard(
-                title = "说话人档案与声纹识别（分期能力）",
-                subtitle = "一期支持云端说话人区分与档案映射；数据库已预留二期本地 CAM++ ONNX 声纹向量字段",
+                title = "说话人档案与本地声纹识别",
+                subtitle = "支持 5 秒录音录入声纹或在录音详情里直接从单句提取声纹；离线自动识别具名说话人并聚类未知说话人",
                 actionLabel = "添加说话人",
                 onAction = {
                     editingSpeaker = SpeakerProfileEntity(name = "", roleOrNotes = "")
                 }
             ) {
+                SwitchRow(
+                    title = "开启本地声纹识别 (CAM++ / ERes2NetV2)",
+                    subtitle = "离线转写与一键声纹标注时自动匹配已录入说话人",
+                    checked = settings.speakerSettings.localVoiceprintEnabled,
+                    onCheckedChange = { v ->
+                        viewModel.updateAppSettings {
+                            it.copy(speakerSettings = it.speakerSettings.copy(localVoiceprintEnabled = v))
+                        }
+                    }
+                )
+                Text(
+                    text = "声纹匹配相似度阈值：${"%.2f".format(settings.speakerSettings.voiceprintSimilarityThreshold)}（越高越严格，推荐 0.55~0.65）",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = settings.speakerSettings.voiceprintSimilarityThreshold,
+                    onValueChange = { v ->
+                        viewModel.updateAppSettings {
+                            it.copy(speakerSettings = it.speakerSettings.copy(voiceprintSimilarityThreshold = v))
+                        }
+                    },
+                    valueRange = 0.40f..0.85f
+                )
                 SwitchRow(
                     title = "云端转写开启说话人区分",
                     subtitle = "阿里云 Paraformer / Deepgram 自动标注说话人 1、2...",
@@ -345,7 +563,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
 
                 if (speakers.isEmpty()) {
                     Text(
-                        text = "尚未创建常用说话人档案。添加同事/客户姓名后，在录音详情点击说话人标签即可一键批量替换姓名。",
+                        text = "尚未创建说话人档案。添加「我」「同事」等姓名后，可点右侧麦克风录音 5 秒录声纹，或在历史录音里直接选一句录入。",
                         style = MaterialTheme.typography.bodySmall,
                         color = AppColors.TextTertiary
                     )
@@ -360,11 +578,23 @@ fun SettingsScreen(viewModel: AppViewModel) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(spk.name, style = MaterialTheme.typography.titleSmall)
-                                val vpStatus = if (spk.embeddingBlob != null) "已录入声纹" else "待二期录入本地声纹"
+                                val hasVp = spk.embeddingBlob != null && spk.embeddingBlob.isNotEmpty()
                                 Text(
-                                    text = listOfNotNull(spk.roleOrNotes.takeIf { it.isNotBlank() }, vpStatus).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall
+                                    text = listOfNotNull(
+                                        spk.roleOrNotes.takeIf { it.isNotBlank() },
+                                        if (hasVp) "本地声纹已录入" else "尚未录入声纹"
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (hasVp) AppColors.SuccessGreen else AppColors.TextTertiary
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.enrollSpeakerFromMic(spk) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("录声纹", style = MaterialTheme.typography.labelMedium)
                             }
                             IconButton(onClick = { editingSpeaker = spk }) {
                                 Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
@@ -621,6 +851,26 @@ fun SettingsScreen(viewModel: AppViewModel) {
             dismissButton = {
                 TextButton(onClick = { showImportJsonDialog = false }) { Text("取消") }
             }
+        )
+    }
+
+    enrollingName?.let { spkName ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在录入「$spkName」的本地声纹") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "请用正常语速连续说话（剩余 $enrollCountdown 秒），例如朗读一句话或自我介绍。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LinearProgressIndicator(
+                        progress = { ((5 - enrollCountdown) / 5f).coerceIn(0.1f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {}
         )
     }
 }
@@ -883,6 +1133,7 @@ private fun AsrProviderEditorDialog(
                             label = {
                                 Text(
                                     when (type) {
+                                        AsrEngineType.LOCAL_SHERPA_OFFLINE -> "本地离线模型"
                                         AsrEngineType.DASHSCOPE_REALTIME -> "阿里云 DashScope"
                                         AsrEngineType.DEEPGRAM_REALTIME -> "Deepgram WS"
                                         AsrEngineType.OPENAI_CHUNK_STREAMING -> "OpenAI 分片流式"

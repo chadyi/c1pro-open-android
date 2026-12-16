@@ -10,8 +10,12 @@
    - **历史录音同步**：支持 BLE 蓝牙直接拉取并解码笔内录音、USB-C OTG / SAF 一键导入 U 盘 `RECORD/` 目录中的 `.WAV` / `.AVO` 文件，以及内置端口 `8081` 的 Wi-Fi 快传服务。
    - **手机麦克风备用**：未携带录音笔时可直接切换至手机麦克风，获得完整实时转写与纪要体验。
 
-2. **多引擎实时流式转写 + 离线批量转写**
-   - 内置全套主流预设，均支持自由填写 API Key、Endpoint、模型名、语言、热词与说话人区分：
+2. **云端 + 本地离线双轨转写（App 内按需下载模型，不预装）**
+   - **本地离线引擎（基于 `sherpa-onnx v2.0.4`，零 API 费用）**：APK 仅包含轻量运行时，模型全部在 App 内「设置 -> 离线模型下载中心」按需下载（支持 `gh-proxy.org` 国内加速与 GitHub 直连切换）：
+     - 语音断句：**Silero VAD (int8, <1MB)**
+     - 中文首选：**SenseVoice 多语种 int8 (158MB)**、**Paraformer 中文会议版 int8 (217MB)**
+     - Spokenly 同款：**NVIDIA Parakeet TDT 0.6B v3 int8 (465MB)**、**Whisper Tiny (110MB) / Base (197MB)**
+   - **云端流式 & 离线引擎（全套主流预设，自带 API Key）**：
      - 阿里云 DashScope 实时流式（`paraformer-realtime-v2` / `fun-asr-realtime`，WebSocket）
      - Deepgram 实时流式（`nova-3` / `nova-2`，WebSocket + 实时说话人区分）
      - OpenAI / 硅基流动 SenseVoiceSmall / Groq Whisper / 自建 Faster-Whisper 分片流式与大文件自动切片离线转写
@@ -25,9 +29,10 @@
    - **提示词与纪要模板**：可自由编辑全局 System Prompt、重点加权指令及多套总结模板，支持 `{{title}}`、`{{date}}`、`{{duration}}`、`{{speakers}}`、`{{highlight_instruction}}`、`{{highlights}}`、`{{transcript}}` 变量占位符。
    - **配置 JSON 一键备份与恢复**。
 
-5. **说话人声纹能力（分期演进）**
-   - **一期（已实现）**：支持云端流式转写说话人区分、本地说话人档案库管理、点击单句或一键批量重命名说话人并带入会议纪要。
-   - **二期（架构已预留）**：数据库 `speaker_profiles` 已预留 `embeddingBlob` 声纹向量字段，后续可直接接入 `sherpa-onnx`（Silero VAD + CAM++ / 3D-Speaker）实现纯本地离线声纹识别。
+5. **本地声纹识别（v0.2.0 已落地）**
+   - 按需下载 **3D-Speaker CAM++ 中英双语增强版 (28MB)** 或 **ERes2NetV2 中文高精度声纹模型 (40MB)**。
+   - 支持两种录入方式：**在设置页录音 5 秒录入声纹**，或**在任意录音转写详情里点一句某人的发言直接设为声纹样本**。
+   - 支持离线实时录音自动标注真实人名、对任意历史录音一键执行本地声纹识别，以及对未录入说话人自动余弦聚类区分（说话人 1、说话人 2...）。
 
 ## 云端自动打包（GitHub Actions）
 

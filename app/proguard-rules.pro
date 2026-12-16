@@ -13,3 +13,4 @@
 }
 -keep class io.github.jaredmdobson.concentus.** { *; }
 -keep class org.java_websocket.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }

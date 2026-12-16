@@ -95,6 +95,7 @@ fun RecordingDetailScreen(
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val summaryState by viewModel.summaryState.collectAsStateWithLifecycle()
     val batchState by viewModel.batchTranscribeState.collectAsStateWithLifecycle()
+    val voiceprintRunning by viewModel.voiceprintRunning.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedTemplateId by remember(settings.activeTemplateId) { mutableStateOf(settings.activeTemplateId) }
@@ -382,25 +383,38 @@ fun RecordingDetailScreen(
                             onClick = { viewModel.transcribeRecordingOffline(recordingId) },
                             enabled = !isTranscribingHere,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Outlined.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (segments.isEmpty()) "离线全量转写" else "重新离线转写")
+                            Icon(Icons.Outlined.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (segments.isEmpty()) "转写" else "重转写", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.runLocalVoiceprintOnRecording(recordingId) },
+                            enabled = !voiceprintRunning && segments.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Outlined.PersonOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (voiceprintRunning) "识别中..." else "声纹识别", style = MaterialTheme.typography.labelMedium)
                         }
                         OutlinedButton(
                             onClick = { showAddHighlightDialog = true },
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("此处标重点")
+                            Text("标重点", style = MaterialTheme.typography.labelMedium)
                         }
                     }
 
-                    if (isTranscribingHere) {
+                    if (isTranscribingHere || voiceprintRunning) {
                         LinearProgressIndicator(
-                            progress = { batchState.progress.coerceIn(0.05f, 1f) },
+                            progress = { if (isTranscribingHere) batchState.progress.coerceIn(0.05f, 1f) else 0.5f },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -685,15 +699,16 @@ fun RecordingDetailScreen(
         )
     }
 
-    // Speaker Assignment / Batch Rename Dialog
+    // Speaker Assignment / Batch Rename / Direct Voiceprint Enrollment Dialog
     speakerDialogSegment?.let { seg ->
         var speakerName by remember(seg) { mutableStateOf(seg.speakerLabel) }
         var applyToAllSame by remember(seg) { mutableStateOf(seg.speakerLabel.isNotBlank()) }
+        var enrollAsVoiceprint by remember(seg) { mutableStateOf(false) }
         var selectedProfileId by remember(seg) { mutableStateOf(seg.speakerId) }
 
         AlertDialog(
             onDismissRequest = { speakerDialogSegment = null },
-            title = { Text("标注说话人") },
+            title = { Text("标注说话人 / 录入声纹") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (speakers.isNotEmpty()) {
@@ -723,22 +738,30 @@ fun RecordingDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (seg.speakerLabel.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = applyToAllSame,
-                                onClick = { applyToAllSame = !applyToAllSame },
-                                label = { Text("批量替换所有「${seg.speakerLabel}」") }
-                            )
-                        }
+                        FilterChip(
+                            selected = applyToAllSame,
+                            onClick = { applyToAllSame = !applyToAllSame },
+                            label = { Text("批量替换所有「${seg.speakerLabel}」") }
+                        )
                     }
+                    FilterChip(
+                        selected = enrollAsVoiceprint,
+                        onClick = { enrollAsVoiceprint = !enrollAsVoiceprint },
+                        label = { Text("同时将本句语音录入为该人本地声纹样本") }
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (applyToAllSame && seg.speakerLabel.isNotBlank()) {
+                    if (enrollAsVoiceprint) {
+                        viewModel.enrollSpeakerFromSegment(
+                            recordingId = recordingId,
+                            segment = seg,
+                            speakerName = speakerName,
+                            existingProfileId = selectedProfileId,
+                            applyToAllMatching = applyToAllSame
+                        )
+                    } else if (applyToAllSame && seg.speakerLabel.isNotBlank()) {
                         viewModel.renameAllMatchingSpeaker(recordingId, seg.speakerLabel, speakerName, selectedProfileId)
                     } else {
                         viewModel.assignSpeakerToSegment(seg.id, speakerName, selectedProfileId)

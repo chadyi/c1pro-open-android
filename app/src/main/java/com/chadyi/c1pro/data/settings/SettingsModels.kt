@@ -30,6 +30,7 @@ data class LlmProviderConfig(
 
 @Serializable
 enum class AsrEngineType {
+    LOCAL_SHERPA_OFFLINE,
     DASHSCOPE_REALTIME,
     DEEPGRAM_REALTIME,
     OPENAI_CHUNK_STREAMING,
@@ -85,12 +86,19 @@ data class HardwareSettings(
 )
 
 @Serializable
+data class LocalModelSettings(
+    val activeOfflineAsrModelId: String = "sensevoice_int8",
+    val activeVoiceprintModelId: String = "campplus_zh_en",
+    val downloadMirrorPrefix: String = "https://gh-proxy.org/",
+    val offlineLanguage: String = "auto"
+)
+
+@Serializable
 data class SpeakerSettings(
     val enableCloudDiarization: Boolean = true,
     val defaultSpeakerPrefix: String = "说话人",
-    // Reserved for Phase 2 local voiceprint (sherpa-onnx CAM++/3D-Speaker)
-    val localVoiceprintEnabled: Boolean = false,
-    val voiceprintSimilarityThreshold: Float = 0.65f
+    val localVoiceprintEnabled: Boolean = true,
+    val voiceprintSimilarityThreshold: Float = 0.58f
 )
 
 @Serializable
@@ -114,6 +122,7 @@ data class AppSettings(
     val activeTemplateId: String = "meeting_highlight_focus",
     val highlightSettings: HighlightSettings = HighlightSettings(),
     val hardwareSettings: HardwareSettings = HardwareSettings(),
+    val localModelSettings: LocalModelSettings = LocalModelSettings(),
     val speakerSettings: SpeakerSettings = SpeakerSettings(),
     val exportSettings: ExportSettings = ExportSettings()
 ) {
@@ -204,6 +213,17 @@ object DefaultPresets {
     )
 
     fun asrProviders(): List<AsrProviderConfig> = listOf(
+        AsrProviderConfig(
+            id = "local_sherpa_offline",
+            name = "本地离线模型（免 Key · SenseVoice / Paraformer / Parakeet / Whisper）",
+            engineType = AsrEngineType.LOCAL_SHERPA_OFFLINE,
+            endpointUrl = "local://sherpa-onnx",
+            model = "sensevoice_int8",
+            language = "auto",
+            enableDiarization = true,
+            enablePunctuation = true,
+            interimResults = false
+        ),
         AsrProviderConfig(
             id = "dashscope_paraformer",
             name = "阿里云 DashScope 实时流式 (Paraformer)",

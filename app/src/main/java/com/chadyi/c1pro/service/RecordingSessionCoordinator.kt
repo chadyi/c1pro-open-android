@@ -15,10 +15,13 @@ import com.chadyi.c1pro.data.db.AppDatabase
 import com.chadyi.c1pro.data.db.HighlightEntity
 import com.chadyi.c1pro.data.db.RecordingEntity
 import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
+import com.chadyi.c1pro.data.settings.AsrEngineType
 import com.chadyi.c1pro.data.settings.SettingsRepository
 import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
 import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
 import com.chadyi.c1pro.hardware.c1pro.PhoneMicAudioSource
+import com.chadyi.c1pro.localmodel.LocalOfflineAsrEngine
+import com.chadyi.c1pro.localmodel.LocalVoiceprintEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,7 +67,9 @@ class RecordingSessionCoordinator(
     private val context: Context,
     private val db: AppDatabase,
     private val settingsRepository: SettingsRepository,
-    private val bleManager: C1ProBleManager
+    private val bleManager: C1ProBleManager,
+    private val localOfflineAsrEngine: LocalOfflineAsrEngine,
+    private val localVoiceprintEngine: LocalVoiceprintEngine
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val phoneMic = PhoneMicAudioSource()
@@ -161,19 +166,25 @@ class RecordingSessionCoordinator(
         scope.launch {
             val settings = settingsRepository.getSettings()
             val asrConfig = settings.activeStreamingAsr()
-            if (asrConfig.apiKey.isBlank() &&
+            val isLocalOffline = asrConfig.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE
+            if (!isLocalOffline &&
+                asrConfig.apiKey.isBlank() &&
                 !asrConfig.endpointUrl.contains("127.0.0.1") &&
                 !asrConfig.endpointUrl.contains("localhost")
             ) {
                 _state.update {
-                    it.copy(asrStatus = "仅本地录音（未配置转写 API Key，录完后可补转写）")
+                    it.copy(asrStatus = "仅本地录音（未配置转写 API Key，可切至本地离线模型或录完后补转写）")
                 }
                 return@launch
             }
 
+            val profiles = db.speakerProfileDao().getAllProfiles()
             val client = AsrEngineFactory.createStreamingClient(
                 config = asrConfig,
-                speakerPrefix = settings.speakerSettings.defaultSpeakerPrefix
+                settings = settings,
+                localOfflineAsrEngine = localOfflineAsrEngine,
+                localVoiceprintEngine = localVoiceprintEngine,
+                enrolledProfiles = profiles
             )
             asrClient = client
 

@@ -16,19 +16,26 @@ import com.chadyi.c1pro.data.db.RecordingListItem
 import com.chadyi.c1pro.data.db.SpeakerProfileEntity
 import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
 import com.chadyi.c1pro.data.settings.AppSettings
+import com.chadyi.c1pro.data.settings.AsrEngineType
 import com.chadyi.c1pro.data.settings.AsrProviderConfig
 import com.chadyi.c1pro.data.settings.LlmProviderConfig
 import com.chadyi.c1pro.data.settings.PromptTemplate
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
 import com.chadyi.c1pro.hardware.c1pro.DownloadProgress
 import com.chadyi.c1pro.hardware.c1pro.PenTelemetry
+import com.chadyi.c1pro.hardware.c1pro.PhoneMicAudioSource
 import com.chadyi.c1pro.hardware.c1pro.ScannedPenDevice
 import com.chadyi.c1pro.hardware.c1pro.WifiTransferState
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
+import com.chadyi.c1pro.localmodel.ModelCatalog
+import com.chadyi.c1pro.localmodel.ModelInstallStatus
+import com.chadyi.c1pro.localmodel.VoiceprintMath
 import com.chadyi.c1pro.service.LiveAudioSource
 import com.chadyi.c1pro.service.LiveRecordingUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,11 +73,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val wifiServer = app.wifiServer
     private val usbImportManager = app.usbImportManager
     private val llmClient = app.llmClient
+    private val localModelManager = app.localModelManager
+    private val localVoiceprintEngine = app.localVoiceprintEngine
+    private val localOfflineAsrEngine = app.localOfflineAsrEngine
     val audioPlayer = app.audioPlayer
     private val coordinator = app.sessionCoordinator
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val modelStatuses: StateFlow<Map<String, ModelInstallStatus>> = localModelManager.statuses
 
     val liveState: StateFlow<LiveRecordingUiState> = coordinator.state
     val penTelemetry: StateFlow<PenTelemetry> = bleManager.telemetry
@@ -93,6 +105,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _voiceprintRunning = MutableStateFlow(false)
+    val voiceprintRunning: StateFlow<Boolean> = _voiceprintRunning.asStateFlow()
+
+    private val _enrollingSpeakerName = MutableStateFlow<String?>(null)
+    val enrollingSpeakerName: StateFlow<String?> = _enrollingSpeakerName.asStateFlow()
+
+    private val _enrollCountdownSec = MutableStateFlow(0)
+    val enrollCountdownSec: StateFlow<Int> = _enrollCountdownSec.asStateFlow()
 
     private var summaryJob: Job? = null
 
@@ -211,6 +232,188 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- On-Demand Local Model Downloads & Local Voiceprint Recognition ----
+
+    fun downloadLocalModel(modelId: String) {
+        val mirror = settings.value.localModelSettings.downloadMirrorPrefix
+        localModelManager.downloadModel(modelId, mirror)
+    }
+
+    fun cancelLocalModelDownload(modelId: String) {
+        localModelManager.cancelDownload(modelId)
+    }
+
+    fun deleteLocalModel(modelId: String) {
+        if (settings.value.localModelSettings.activeOfflineAsrModelId == modelId) {
+            localOfflineAsrEngine.release()
+        }
+        if (settings.value.localModelSettings.activeVoiceprintModelId == modelId) {
+            localVoiceprintEngine.release()
+        }
+        localModelManager.deleteModel(modelId)
+        showToast("已删除本地模型文件")
+    }
+
+    fun enrollSpeakerFromMic(profile: SpeakerProfileEntity) {
+        if (_enrollingSpeakerName.value != null) return
+        val vpModelId = settings.value.localModelSettings.activeVoiceprintModelId
+        if (!localVoiceprintEngine.isReady(vpModelId)) {
+            val spec = ModelCatalog.byId(vpModelId)
+            showToast("请先在「离线模型下载中心」下载声纹模型：${spec?.name ?: vpModelId}")
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val mic = PhoneMicAudioSource()
+            val pcmOut = ByteArrayOutputStream()
+            _enrollingSpeakerName.value = profile.name
+            _enrollCountdownSec.value = 5
+
+            try {
+                val started = mic.start(this) { pcm, _ ->
+                    synchronized(pcmOut) { pcmOut.write(pcm) }
+                }
+                if (!started) {
+                    showToast("无法打开麦克风，请先授予录音权限")
+                    return@launch
+                }
+                for (sec in 5 downTo 1) {
+                    _enrollCountdownSec.value = sec
+                    delay(1000L)
+                }
+                mic.stop()
+
+                val pcmBytes = synchronized(pcmOut) { pcmOut.toByteArray() }
+                val samples = VoiceprintMath.pcm16LeToFloatArray(pcmBytes)
+                val newVec = localVoiceprintEngine.extractEmbedding(samples, vpModelId)
+                if (newVec == null) {
+                    showToast("未提取到有效声纹，请靠近麦克风正常说话 5 秒重试")
+                    return@launch
+                }
+                val merged = profile.embeddingBlob?.let { existingBlob ->
+                    val oldVec = VoiceprintMath.bytesToFloatArray(existingBlob)
+                    if (oldVec.size == newVec.size) VoiceprintMath.averageNormalized(listOf(oldVec, newVec)) else newVec
+                } ?: newVec
+
+                db.speakerProfileDao().upsert(
+                    profile.copy(embeddingBlob = VoiceprintMath.floatArrayToBytes(merged))
+                )
+                showToast("已完成「${profile.name}」的本地声纹录入 (${merged.size} 维向量)")
+            } finally {
+                mic.stop()
+                _enrollingSpeakerName.value = null
+                _enrollCountdownSec.value = 0
+            }
+        }
+    }
+
+    fun enrollSpeakerFromSegment(
+        recordingId: Long,
+        segment: TranscriptSegmentEntity,
+        speakerName: String,
+        existingProfileId: Long?,
+        applyToAllMatching: Boolean
+    ) {
+        val cleanName = speakerName.trim()
+        if (cleanName.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val vpModelId = settings.value.localModelSettings.activeVoiceprintModelId
+            val rec = db.recordingDao().getRecordingById(recordingId)
+            var savedProfileId = existingProfileId
+
+            if (rec != null && localVoiceprintEngine.isReady(vpModelId)) {
+                val wavFile = File(rec.wavFilePath)
+                val endMs = (segment.endMs).coerceAtLeast(segment.startMs + 2500L)
+                val newVec = localVoiceprintEngine.extractEmbeddingFromWavSlice(
+                    wavFile = wavFile,
+                    startMs = segment.startMs,
+                    endMs = endMs,
+                    modelId = vpModelId
+                )
+                if (newVec != null) {
+                    val allProfiles = db.speakerProfileDao().getAllProfiles()
+                    val existing = allProfiles.firstOrNull {
+                        (existingProfileId != null && it.id == existingProfileId) ||
+                            it.name.equals(cleanName, ignoreCase = true)
+                    }
+                    val merged = existing?.embeddingBlob?.let { blob ->
+                        val old = VoiceprintMath.bytesToFloatArray(blob)
+                        if (old.size == newVec.size) VoiceprintMath.averageNormalized(listOf(old, newVec)) else newVec
+                    } ?: newVec
+
+                    val toSave = (existing ?: SpeakerProfileEntity(name = cleanName)).copy(
+                        name = cleanName,
+                        embeddingBlob = VoiceprintMath.floatArrayToBytes(merged)
+                    )
+                    savedProfileId = db.speakerProfileDao().upsert(toSave)
+                    showToast("已将此段语音录入为「$cleanName」的本地声纹样本")
+                } else {
+                    showToast("该句音频偏短，仅更新了说话人姓名")
+                }
+            } else {
+                showToast("尚未下载本地声纹模型，仅更新了说话人姓名")
+            }
+
+            if (applyToAllMatching && segment.speakerLabel.isNotBlank()) {
+                db.transcriptDao().renameSpeakerInRecording(recordingId, segment.speakerLabel, cleanName, savedProfileId)
+            } else {
+                db.transcriptDao().updateSegmentSpeaker(segment.id, cleanName, savedProfileId)
+            }
+        }
+    }
+
+    fun runLocalVoiceprintOnRecording(recordingId: Long) {
+        if (_voiceprintRunning.value) return
+        val vpModelId = settings.value.localModelSettings.activeVoiceprintModelId
+        if (!localVoiceprintEngine.isReady(vpModelId)) {
+            val spec = ModelCatalog.byId(vpModelId)
+            showToast("请先在「设置 -> 离线模型下载中心」下载声纹模型：${spec?.name ?: vpModelId}")
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _voiceprintRunning.value = true
+            try {
+                val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
+                val segments = db.transcriptDao().getSegments(recordingId)
+                if (segments.isEmpty()) {
+                    showToast("当前没有可识别的转写分段")
+                    return@launch
+                }
+                val wavFile = File(rec.wavFilePath)
+                if (!wavFile.exists()) {
+                    showToast("找不到原始 WAV 音频文件")
+                    return@launch
+                }
+
+                val profiles = db.speakerProfileDao().getAllProfiles()
+                val curSettings = settings.value
+                val clusterer = localVoiceprintEngine.buildSessionClusterer(
+                    profiles = profiles,
+                    threshold = curSettings.speakerSettings.voiceprintSimilarityThreshold,
+                    unknownPrefix = curSettings.speakerSettings.defaultSpeakerPrefix
+                )
+
+                val detectedNames = mutableSetOf<String>()
+                for (seg in segments) {
+                    val endMs = seg.endMs.coerceAtLeast(seg.startMs + 2000L)
+                    val vec = localVoiceprintEngine.extractEmbeddingFromWavSlice(wavFile, seg.startMs, endMs, vpModelId)
+                    if (vec != null) {
+                        val match = clusterer.identify(vec)
+                        if (match.speakerLabel.isNotBlank()) {
+                            db.transcriptDao().updateSegmentSpeaker(seg.id, match.speakerLabel, match.speakerId)
+                            detectedNames.add(match.speakerLabel)
+                        }
+                    }
+                }
+                showToast("本地声纹识别完成：识别出 ${detectedNames.size} 位说话人 (${detectedNames.joinToString("、")})")
+            } finally {
+                _voiceprintRunning.value = false
+            }
+        }
+    }
+
     // ---- Batch Offline Transcription ----
 
     fun transcribeRecordingOffline(recordingId: Long) {
@@ -218,7 +421,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
             val wavFile = File(rec.wavFilePath)
-            val cfg = settings.value.activeBatchAsr()
+            val curSettings = settings.value
+            val cfg = curSettings.activeBatchAsr()
 
             _batchTranscribeState.value = BatchTranscribeState(
                 recordingId = recordingId,
@@ -227,8 +431,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             db.recordingDao().updateProgress(recordingId, rec.durationMs, "TRANSCRIBING")
 
-            val result = BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
-                _batchTranscribeState.update { it.copy(progress = p) }
+            val result = if (cfg.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE) {
+                val profiles = db.speakerProfileDao().getAllProfiles()
+                localOfflineAsrEngine.transcribeWavFileLocally(
+                    wavFile = wavFile,
+                    asrModelId = curSettings.localModelSettings.activeOfflineAsrModelId,
+                    language = curSettings.localModelSettings.offlineLanguage,
+                    enableVoiceprint = curSettings.speakerSettings.localVoiceprintEnabled,
+                    voiceprintModelId = curSettings.localModelSettings.activeVoiceprintModelId,
+                    enrolledProfiles = profiles,
+                    voiceprintThreshold = curSettings.speakerSettings.voiceprintSimilarityThreshold,
+                    speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
+                    onProgress = { p -> _batchTranscribeState.update { it.copy(progress = p) } }
+                )
+            } else {
+                BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
+                    _batchTranscribeState.update { it.copy(progress = p) }
+                }
             }
 
             result.fold(

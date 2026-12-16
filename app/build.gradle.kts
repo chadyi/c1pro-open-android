@@ -14,12 +14,15 @@ android {
         applicationId = "com.chadyi.c1pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -98,6 +101,12 @@ dependencies {
 
     // Embedded WebSocket server on port 8081 for C1 Pro Wi-Fi Fast Transfer
     implementation("org.java-websocket:Java-WebSocket:1.5.7")
+
+    // On-device offline ASR, Silero VAD & CAM++ voiceprint runtime (models downloaded in-app)
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
+
+    // Pure-Java .tar.bz2 extractor for on-demand sherpa-onnx model archives
+    implementation("org.apache.commons:commons-compress:1.27.1")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

@@ -8,6 +8,9 @@ import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
 import com.chadyi.c1pro.hardware.c1pro.C1ProWifiServer
 import com.chadyi.c1pro.hardware.c1pro.UsbImportManager
 import com.chadyi.c1pro.llm.LlmClient
+import com.chadyi.c1pro.localmodel.LocalModelManager
+import com.chadyi.c1pro.localmodel.LocalOfflineAsrEngine
+import com.chadyi.c1pro.localmodel.LocalVoiceprintEngine
 import com.chadyi.c1pro.service.RecordingSessionCoordinator
 
 class C1ProApplication : Application() {
@@ -25,6 +28,12 @@ class C1ProApplication : Application() {
         private set
     lateinit var llmClient: LlmClient
         private set
+    lateinit var localModelManager: LocalModelManager
+        private set
+    lateinit var localVoiceprintEngine: LocalVoiceprintEngine
+        private set
+    lateinit var localOfflineAsrEngine: LocalOfflineAsrEngine
+        private set
     lateinit var sessionCoordinator: RecordingSessionCoordinator
         private set
 
@@ -37,11 +46,16 @@ class C1ProApplication : Application() {
         usbImportManager = UsbImportManager(this)
         audioPlayer = AudioPlayerManager()
         llmClient = LlmClient()
+        localModelManager = LocalModelManager(this)
+        localVoiceprintEngine = LocalVoiceprintEngine(localModelManager)
+        localOfflineAsrEngine = LocalOfflineAsrEngine(localModelManager, localVoiceprintEngine)
         sessionCoordinator = RecordingSessionCoordinator(
             context = this,
             db = database,
             settingsRepository = settingsRepository,
-            bleManager = bleManager
+            bleManager = bleManager,
+            localOfflineAsrEngine = localOfflineAsrEngine,
+            localVoiceprintEngine = localVoiceprintEngine
         )
     }
 }
