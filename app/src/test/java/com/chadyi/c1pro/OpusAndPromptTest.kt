@@ -10,8 +10,8 @@ import com.chadyi.c1pro.data.settings.AppSettings
 import com.chadyi.c1pro.data.settings.SettingsRepository
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import kotlinx.serialization.encodeToString
-import org.concentus.OpusApplication
-import org.concentus.OpusEncoder
+import io.github.jaredmdobson.concentus.OpusApplication
+import io.github.jaredmdobson.concentus.OpusEncoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

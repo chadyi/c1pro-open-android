@@ -1,7 +1,7 @@
 package com.chadyi.c1pro.audio
 
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
-import org.concentus.OpusDecoder
+import io.github.jaredmdobson.concentus.OpusDecoder
 import java.io.ByteArrayOutputStream
 import kotlin.math.sqrt
 

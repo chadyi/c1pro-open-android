@@ -11,5 +11,5 @@
 -keepclassmembers class com.chadyi.c1pro.** {
     *** Companion;
 }
--keep class org.concentus.** { *; }
+-keep class io.github.jaredmdobson.concentus.** { *; }
 -keep class org.java_websocket.** { *; }
