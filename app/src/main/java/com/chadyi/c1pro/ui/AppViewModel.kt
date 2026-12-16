@@ -1,0 +1,633 @@
+package com.chadyi.c1pro.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.chadyi.c1pro.C1ProApplication
+import com.chadyi.c1pro.asr.BatchAsrTranscriber
+import com.chadyi.c1pro.audio.PlaybackState
+import com.chadyi.c1pro.audio.WavFileWriter
+import com.chadyi.c1pro.data.db.HighlightEntity
+import com.chadyi.c1pro.data.db.RecordingEntity
+import com.chadyi.c1pro.data.db.RecordingListItem
+import com.chadyi.c1pro.data.db.SpeakerProfileEntity
+import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
+import com.chadyi.c1pro.data.settings.AppSettings
+import com.chadyi.c1pro.data.settings.AsrProviderConfig
+import com.chadyi.c1pro.data.settings.LlmProviderConfig
+import com.chadyi.c1pro.data.settings.PromptTemplate
+import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
+import com.chadyi.c1pro.hardware.c1pro.DownloadProgress
+import com.chadyi.c1pro.hardware.c1pro.PenTelemetry
+import com.chadyi.c1pro.hardware.c1pro.ScannedPenDevice
+import com.chadyi.c1pro.hardware.c1pro.WifiTransferState
+import com.chadyi.c1pro.llm.HighlightPromptBuilder
+import com.chadyi.c1pro.service.LiveAudioSource
+import com.chadyi.c1pro.service.LiveRecordingUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class SummaryGenerationState(
+    val recordingId: Long? = null,
+    val isGenerating: Boolean = false,
+    val streamingText: String = "",
+    val error: String? = null
+)
+
+data class BatchTranscribeState(
+    val recordingId: Long? = null,
+    val isRunning: Boolean = false,
+    val progress: Float = 0f,
+    val error: String? = null
+)
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as C1ProApplication
+    private val db = app.database
+    private val settingsRepo = app.settingsRepository
+    private val bleManager = app.bleManager
+    private val wifiServer = app.wifiServer
+    private val usbImportManager = app.usbImportManager
+    private val llmClient = app.llmClient
+    val audioPlayer = app.audioPlayer
+    private val coordinator = app.sessionCoordinator
+
+    val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val liveState: StateFlow<LiveRecordingUiState> = coordinator.state
+    val penTelemetry: StateFlow<PenTelemetry> = bleManager.telemetry
+    val scannedDevices: StateFlow<List<ScannedPenDevice>> = bleManager.scannedDevices
+    val downloadProgress: StateFlow<DownloadProgress?> = bleManager.downloadProgress
+    val wifiState: StateFlow<WifiTransferState> = wifiServer.state
+    val playbackState: StateFlow<PlaybackState> = audioPlayer.state
+
+    val recordings: StateFlow<List<RecordingListItem>> = db.recordingDao().observeRecordingList()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val speakerProfiles: StateFlow<List<SpeakerProfileEntity>> = db.speakerProfileDao().observeProfiles()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _summaryState = MutableStateFlow(SummaryGenerationState())
+    val summaryState: StateFlow<SummaryGenerationState> = _summaryState.asStateFlow()
+
+    private val _batchTranscribeState = MutableStateFlow(BatchTranscribeState())
+    val batchTranscribeState: StateFlow<BatchTranscribeState> = _batchTranscribeState.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private var summaryJob: Job? = null
+
+    fun consumeToast() {
+        _toastMessage.value = null
+    }
+
+    private fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    // ---- Live Recording & Highlight Bookmarking ----
+
+    fun selectLiveSource(source: LiveAudioSource) = coordinator.selectSource(source)
+
+    fun startLiveRecording() = coordinator.startRecording()
+
+    fun stopLiveRecording(onSaved: (Long?) -> Unit = {}) {
+        coordinator.stopRecording { savedId ->
+            viewModelScope.launch(Dispatchers.Main) {
+                onSaved(savedId)
+            }
+        }
+    }
+
+    fun markLiveHighlight(label: String = "重点", note: String = "", triggerSource: String = "UI_BUTTON") {
+        coordinator.markHighlight(label = label, note = note, triggerSource = triggerSource)
+    }
+
+    fun clearLiveError() = coordinator.clearError()
+
+    // ---- Recording Detail Observations & Mutations ----
+
+    fun observeRecording(id: Long): Flow<RecordingEntity?> = db.recordingDao().observeRecording(id)
+
+    fun observeSegments(id: Long): Flow<List<TranscriptSegmentEntity>> = db.transcriptDao().observeSegments(id)
+
+    fun observeHighlights(id: Long): Flow<List<HighlightEntity>> = db.highlightDao().observeHighlights(id)
+
+    fun renameRecording(id: Long, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.recordingDao().updateTitle(id, clean)
+        }
+    }
+
+    fun deleteRecording(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rec = db.recordingDao().getRecordingById(id)
+            if (rec != null) {
+                if (audioPlayer.state.value.activePath == rec.wavFilePath) {
+                    withContext(Dispatchers.Main) { audioPlayer.release() }
+                }
+                File(rec.wavFilePath).takeIf { it.exists() }?.delete()
+                rec.avoFilePath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
+            }
+            db.recordingDao().deleteById(id)
+            showToast("已删除录音")
+        }
+    }
+
+    fun addHighlightToRecording(recordingId: Long, timestampMs: Long, label: String, note: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.highlightDao().insert(
+                HighlightEntity(
+                    recordingId = recordingId,
+                    timestampMs = timestampMs,
+                    label = label.ifBlank { "重点" },
+                    note = note.trim(),
+                    triggerSource = "UI_BUTTON"
+                )
+            )
+            showToast("已添加重点标记")
+        }
+    }
+
+    fun updateHighlight(highlight: HighlightEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.highlightDao().update(highlight)
+        }
+    }
+
+    fun deleteHighlight(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.highlightDao().deleteById(id)
+        }
+    }
+
+    // ---- Speaker Assignment & Phase-2-Ready Speaker Directory ----
+
+    fun addOrUpdateSpeakerProfile(profile: SpeakerProfileEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.speakerProfileDao().upsert(profile)
+            showToast("已保存说话人档案：${profile.name}")
+        }
+    }
+
+    fun deleteSpeakerProfile(profile: SpeakerProfileEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.speakerProfileDao().delete(profile)
+        }
+    }
+
+    fun assignSpeakerToSegment(segmentId: Long, speakerName: String, speakerId: Long?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.transcriptDao().updateSegmentSpeaker(segmentId, speakerName.trim(), speakerId)
+        }
+    }
+
+    fun renameAllMatchingSpeaker(recordingId: Long, oldLabel: String, newName: String, speakerId: Long?) {
+        if (oldLabel.isBlank() || newName.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.transcriptDao().renameSpeakerInRecording(recordingId, oldLabel, newName.trim(), speakerId)
+            showToast("已将「$oldLabel」批量重命名为「${newName.trim()}」")
+        }
+    }
+
+    // ---- Batch Offline Transcription ----
+
+    fun transcribeRecordingOffline(recordingId: Long) {
+        if (_batchTranscribeState.value.isRunning) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
+            val wavFile = File(rec.wavFilePath)
+            val cfg = settings.value.activeBatchAsr()
+
+            _batchTranscribeState.value = BatchTranscribeState(
+                recordingId = recordingId,
+                isRunning = true,
+                progress = 0.05f
+            )
+            db.recordingDao().updateProgress(recordingId, rec.durationMs, "TRANSCRIBING")
+
+            val result = BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
+                _batchTranscribeState.update { it.copy(progress = p) }
+            }
+
+            result.fold(
+                onSuccess = { segments ->
+                    db.transcriptDao().deleteForRecording(recordingId)
+                    db.transcriptDao().insertAll(
+                        segments.map {
+                            TranscriptSegmentEntity(
+                                recordingId = recordingId,
+                                startMs = it.startMs,
+                                endMs = it.endMs,
+                                text = it.text,
+                                isFinal = true,
+                                speakerLabel = it.speakerLabel
+                            )
+                        }
+                    )
+                    db.recordingDao().updateProgress(recordingId, rec.durationMs, "DONE")
+                    _batchTranscribeState.value = BatchTranscribeState()
+                    showToast("离线转写完成，共 ${segments.size} 段")
+                },
+                onFailure = { err ->
+                    db.recordingDao().updateProgress(recordingId, rec.durationMs, "DONE")
+                    _batchTranscribeState.value = BatchTranscribeState(
+                        recordingId = recordingId,
+                        isRunning = false,
+                        error = err.message ?: "转写失败"
+                    )
+                    showToast("转写失败：${err.message}")
+                }
+            )
+        }
+    }
+
+    // ---- Streaming AI Meeting Summary ----
+
+    fun generateSummary(recordingId: Long, templateId: String? = null) {
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch(Dispatchers.IO) {
+            val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
+            val segments = db.transcriptDao().getSegments(recordingId)
+            val highlights = db.highlightDao().getHighlights(recordingId)
+            val currentSettings = settings.value
+            val provider = currentSettings.activeLlmProvider()
+            val template = templateId?.let { tid ->
+                currentSettings.promptTemplates.firstOrNull { it.id == tid }
+            } ?: currentSettings.activeTemplate()
+
+            if (segments.isEmpty() && highlights.isEmpty()) {
+                _summaryState.value = SummaryGenerationState(
+                    recordingId = recordingId,
+                    isGenerating = false,
+                    error = "当前录音还没有转写文本，请先执行「离线转写」或开启实时流式转写"
+                )
+                return@launch
+            }
+
+            val userPrompt = HighlightPromptBuilder.buildUserPrompt(
+                recording = rec,
+                segments = segments,
+                highlights = highlights,
+                template = template,
+                settings = currentSettings
+            )
+
+            _summaryState.value = SummaryGenerationState(
+                recordingId = recordingId,
+                isGenerating = true,
+                streamingText = "",
+                error = null
+            )
+
+            val acc = StringBuilder()
+            try {
+                llmClient.streamCompletion(
+                    provider = provider,
+                    systemPrompt = currentSettings.globalSystemPrompt,
+                    userPrompt = userPrompt
+                ).collect { delta ->
+                    acc.append(delta)
+                    _summaryState.update { it.copy(streamingText = acc.toString()) }
+                }
+                val finalMd = acc.toString().trim()
+                db.recordingDao().updateSummary(
+                    id = recordingId,
+                    markdown = finalMd,
+                    templateId = template.id,
+                    model = "${provider.name} / ${provider.model}"
+                )
+                _summaryState.value = SummaryGenerationState(
+                    recordingId = recordingId,
+                    isGenerating = false,
+                    streamingText = finalMd
+                )
+                showToast("AI 会议纪要生成完成")
+            } catch (e: Exception) {
+                _summaryState.value = SummaryGenerationState(
+                    recordingId = recordingId,
+                    isGenerating = false,
+                    streamingText = acc.toString(),
+                    error = e.message ?: "生成失败"
+                )
+            }
+        }
+    }
+
+    fun cancelSummaryGeneration() {
+        summaryJob?.cancel()
+        _summaryState.update { it.copy(isGenerating = false) }
+    }
+
+    suspend fun buildShareMarkdownIntent(recordingId: Long): Intent? = withContext(Dispatchers.IO) {
+        val rec = db.recordingDao().getRecordingById(recordingId) ?: return@withContext null
+        val segs = db.transcriptDao().getSegments(recordingId)
+        val hls = db.highlightDao().getHighlights(recordingId)
+        val md = HighlightPromptBuilder.buildExportMarkdown(rec, segs, hls, settings.value)
+        val exportDir = File(app.filesDir, "exports").apply { mkdirs() }
+        val safeName = rec.title.replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]"), "_").take(40)
+        val outFile = File(exportDir, "${safeName}_${recordingId}.md")
+        outFile.writeText(md, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", outFile)
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_SUBJECT, rec.title)
+            putExtra(Intent.EXTRA_TEXT, md)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    // ---- C1 Pro BLE, Wi-Fi & USB Hardware Operations ----
+
+    fun startBleScan() = bleManager.startScan()
+
+    fun stopBleScan() = bleManager.stopScan()
+
+    fun connectPen(address: String, deviceName: String = "") {
+        val token = settings.value.hardwareSettings.bindToken
+        bleManager.connect(address, token)
+        viewModelScope.launch {
+            settingsRepo.updateSettings {
+                it.copy(
+                    hardwareSettings = it.hardwareSettings.copy(
+                        lastDeviceAddress = address,
+                        lastDeviceName = deviceName.ifBlank { it.hardwareSettings.lastDeviceName }
+                    )
+                )
+            }
+        }
+    }
+
+    fun disconnectPen() = bleManager.disconnect()
+
+    fun refreshPenStatus() = bleManager.refreshDeviceStatus()
+
+    fun syncPenTime() {
+        bleManager.syncTime()
+        showToast("已下发校准时间")
+    }
+
+    fun updatePenHardwareSettings(recLed: Int, recScene: Int, recMode: Int) {
+        bleManager.updatePenSettings(recLed, recScene, recMode)
+        viewModelScope.launch {
+            settingsRepo.updateSettings {
+                it.copy(
+                    hardwareSettings = it.hardwareSettings.copy(
+                        recLedEnabled = recLed == 1,
+                        defaultRecScene = recScene,
+                        defaultRecMode = recMode
+                    )
+                )
+            }
+        }
+    }
+
+    fun downloadPenSession(session: C1ProProtocol.PenRecordingSession) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.recordingDao().getByPenSessionId(session.sessionId)
+            if (existing != null) {
+                showToast("该录音已在本地库中：${existing.title}")
+                return@launch
+            }
+
+            val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val avoFile = File(dir, "pen_${session.sessionId}.avo")
+            val wavFile = File(dir, "pen_${session.sessionId}.wav")
+
+            val ok = bleManager.downloadPenSession(session, avoFile)
+            if (!ok || !avoFile.exists() || avoFile.length() == 0L) {
+                showToast("蓝牙下载失败，请重试或改用 USB OTG 导入")
+                return@launch
+            }
+
+            val durationMs = WavFileWriter.convertAvoToWav(
+                avoFile = avoFile,
+                wavFile = wavFile,
+                channelMode = settings.value.hardwareSettings.channelMode
+            )
+            val createdMs = session.sessionId.toLong() * 1000L
+            val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(createdMs))
+            db.recordingDao().insert(
+                RecordingEntity(
+                    penSessionId = session.sessionId,
+                    title = "C1 Pro $dateLabel",
+                    sourceType = "C1PRO_BLE",
+                    wavFilePath = wavFile.absolutePath,
+                    avoFilePath = avoFile.absolutePath,
+                    createdAtMs = createdMs,
+                    durationMs = durationMs,
+                    status = "DONE"
+                )
+            )
+            showToast("已同步并解码为 WAV（$dateLabel）")
+        }
+    }
+
+    fun deletePenSession(sessionId: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = bleManager.deletePenSession(sessionId)
+            showToast(if (ok) "已删除笔端录音 #$sessionId" else "删除失败")
+        }
+    }
+
+    fun toggleWifiFastTransferServer() {
+        if (wifiState.value.isServerRunning) {
+            wifiServer.stopServer()
+        } else {
+            wifiServer.startServer()
+        }
+    }
+
+    fun importFromUsbFolder(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val imported = usbImportManager.importFolderTree(
+                treeUri = treeUri,
+                targetDir = dir,
+                channelMode = settings.value.hardwareSettings.channelMode
+            )
+            for (item in imported) {
+                db.recordingDao().insert(
+                    RecordingEntity(
+                        title = item.title,
+                        sourceType = "C1PRO_USB",
+                        wavFilePath = item.wavFile.absolutePath,
+                        avoFilePath = item.avoFile?.absolutePath,
+                        createdAtMs = System.currentTimeMillis(),
+                        durationMs = item.durationMs,
+                        status = "DONE"
+                    )
+                )
+            }
+            showToast(if (imported.isEmpty()) "未在该目录找到 .WAV 或 .AVO 录音文件" else "成功导入 ${imported.size} 条录音")
+        }
+    }
+
+    fun importSingleAudioFile(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val item = usbImportManager.importSingleUri(
+                uri = uri,
+                targetDir = dir,
+                channelMode = settings.value.hardwareSettings.channelMode
+            )
+            if (item == null) {
+                showToast("导入失败，无法读取该文件")
+                return@launch
+            }
+            db.recordingDao().insert(
+                RecordingEntity(
+                    title = item.title,
+                    sourceType = "C1PRO_USB",
+                    wavFilePath = item.wavFile.absolutePath,
+                    avoFilePath = item.avoFile?.absolutePath,
+                    createdAtMs = System.currentTimeMillis(),
+                    durationMs = item.durationMs,
+                    status = "DONE"
+                )
+            )
+            showToast("已导入：${item.title}")
+        }
+    }
+
+    // ---- Chatbox-Style Full Settings Updates ----
+
+    fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings(transform)
+        }
+    }
+
+    fun saveLlmProvider(provider: LlmProviderConfig, makeActive: Boolean = false) {
+        updateAppSettings { cur ->
+            val exists = cur.llmProviders.any { it.id == provider.id }
+            val updatedList = if (exists) {
+                cur.llmProviders.map { if (it.id == provider.id) provider else it }
+            } else {
+                cur.llmProviders + provider
+            }
+            cur.copy(
+                llmProviders = updatedList,
+                activeLlmProviderId = if (makeActive) provider.id else cur.activeLlmProviderId
+            )
+        }
+        showToast("已保存大模型配置：${provider.name}")
+    }
+
+    fun deleteLlmProvider(providerId: String) {
+        updateAppSettings { cur ->
+            if (cur.llmProviders.size <= 1) return@updateAppSettings cur
+            val remaining = cur.llmProviders.filterNot { it.id == providerId }
+            val active = if (cur.activeLlmProviderId == providerId) remaining.first().id else cur.activeLlmProviderId
+            cur.copy(llmProviders = remaining, activeLlmProviderId = active)
+        }
+    }
+
+    fun testLlmProvider(provider: LlmProviderConfig, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = llmClient.testConnection(provider)
+            val msg = res.fold(onSuccess = { it }, onFailure = { "连接失败：${it.message}" })
+            onResult(msg)
+        }
+    }
+
+    fun fetchLlmModels(provider: LlmProviderConfig, onResult: (Result<List<String>>) -> Unit) {
+        viewModelScope.launch {
+            val res = llmClient.fetchModels(provider)
+            res.onSuccess { list ->
+                if (list.isNotEmpty()) {
+                    saveLlmProvider(provider.copy(availableModels = list))
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    fun saveAsrProvider(provider: AsrProviderConfig) {
+        updateAppSettings { cur ->
+            val exists = cur.asrProviders.any { it.id == provider.id }
+            val updated = if (exists) {
+                cur.asrProviders.map { if (it.id == provider.id) provider else it }
+            } else {
+                cur.asrProviders + provider
+            }
+            cur.copy(asrProviders = updated)
+        }
+        showToast("已保存转写引擎：${provider.name}")
+    }
+
+    fun deleteAsrProvider(providerId: String) {
+        updateAppSettings { cur ->
+            if (cur.asrProviders.size <= 1) return@updateAppSettings cur
+            val remaining = cur.asrProviders.filterNot { it.id == providerId }
+            cur.copy(
+                asrProviders = remaining,
+                activeStreamingAsrId = if (cur.activeStreamingAsrId == providerId) remaining.first().id else cur.activeStreamingAsrId,
+                activeBatchAsrId = if (cur.activeBatchAsrId == providerId) remaining.last().id else cur.activeBatchAsrId
+            )
+        }
+    }
+
+    fun savePromptTemplate(template: PromptTemplate, makeActive: Boolean = false) {
+        updateAppSettings { cur ->
+            val exists = cur.promptTemplates.any { it.id == template.id }
+            val updated = if (exists) {
+                cur.promptTemplates.map { if (it.id == template.id) template else it }
+            } else {
+                cur.promptTemplates + template
+            }
+            cur.copy(
+                promptTemplates = updated,
+                activeTemplateId = if (makeActive) template.id else cur.activeTemplateId
+            )
+        }
+        showToast("已保存提示词模板：${template.name}")
+    }
+
+    fun deletePromptTemplate(templateId: String) {
+        updateAppSettings { cur ->
+            if (cur.promptTemplates.size <= 1) return@updateAppSettings cur
+            val remaining = cur.promptTemplates.filterNot { it.id == templateId }
+            cur.copy(
+                promptTemplates = remaining,
+                activeTemplateId = if (cur.activeTemplateId == templateId) remaining.first().id else cur.activeTemplateId
+            )
+        }
+    }
+
+    suspend fun exportSettingsJson(): String = settingsRepo.exportSettingsJson()
+
+    fun importSettingsJson(rawJson: String) {
+        viewModelScope.launch {
+            val res = settingsRepo.importSettingsJson(rawJson)
+            showToast(res.fold(onSuccess = { "配置导入成功" }, onFailure = { "配置格式错误：${it.message}" }))
+        }
+    }
+
+    override fun onCleared() {
+        audioPlayer.release()
+        super.onCleared()
+    }
+}

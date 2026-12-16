@@ -1,0 +1,47 @@
+package com.chadyi.c1pro
+
+import android.app.Application
+import com.chadyi.c1pro.audio.AudioPlayerManager
+import com.chadyi.c1pro.data.db.AppDatabase
+import com.chadyi.c1pro.data.settings.SettingsRepository
+import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
+import com.chadyi.c1pro.hardware.c1pro.C1ProWifiServer
+import com.chadyi.c1pro.hardware.c1pro.UsbImportManager
+import com.chadyi.c1pro.llm.LlmClient
+import com.chadyi.c1pro.service.RecordingSessionCoordinator
+
+class C1ProApplication : Application() {
+    lateinit var database: AppDatabase
+        private set
+    lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var bleManager: C1ProBleManager
+        private set
+    lateinit var wifiServer: C1ProWifiServer
+        private set
+    lateinit var usbImportManager: UsbImportManager
+        private set
+    lateinit var audioPlayer: AudioPlayerManager
+        private set
+    lateinit var llmClient: LlmClient
+        private set
+    lateinit var sessionCoordinator: RecordingSessionCoordinator
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        database = AppDatabase.getInstance(this)
+        settingsRepository = SettingsRepository(this)
+        bleManager = C1ProBleManager(this)
+        wifiServer = C1ProWifiServer()
+        usbImportManager = UsbImportManager(this)
+        audioPlayer = AudioPlayerManager()
+        llmClient = LlmClient()
+        sessionCoordinator = RecordingSessionCoordinator(
+            context = this,
+            db = database,
+            settingsRepository = settingsRepository,
+            bleManager = bleManager
+        )
+    }
+}

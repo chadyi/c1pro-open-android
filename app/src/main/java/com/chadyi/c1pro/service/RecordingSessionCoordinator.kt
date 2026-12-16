@@ -1,0 +1,420 @@
+package com.chadyi.c1pro.service
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import com.chadyi.c1pro.asr.AsrEngineFactory
+import com.chadyi.c1pro.asr.AsrEvent
+import com.chadyi.c1pro.asr.StreamingAsrClient
+import com.chadyi.c1pro.audio.OpusFrameDecoder
+import com.chadyi.c1pro.audio.WavFileWriter
+import com.chadyi.c1pro.data.db.AppDatabase
+import com.chadyi.c1pro.data.db.HighlightEntity
+import com.chadyi.c1pro.data.db.RecordingEntity
+import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
+import com.chadyi.c1pro.data.settings.SettingsRepository
+import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
+import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
+import com.chadyi.c1pro.hardware.c1pro.PhoneMicAudioSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class LiveAudioSource {
+    C1_PRO_BLE,
+    PHONE_MIC
+}
+
+data class LiveRecordingUiState(
+    val isRecording: Boolean = false,
+    val activeRecordingId: Long? = null,
+    val source: LiveAudioSource = LiveAudioSource.C1_PRO_BLE,
+    val elapsedMs: Long = 0L,
+    val liveAmplitude: Float = 0f,
+    val amplitudeHistory: List<Float> = List(36) { 0.05f },
+    val partialText: String = "",
+    val finalizedSegments: List<TranscriptSegmentEntity> = emptyList(),
+    val highlights: List<HighlightEntity> = emptyList(),
+    val asrStatus: String = "待机",
+    val errorMessage: String? = null
+)
+
+/**
+ * Coordinates end-to-end live recording:
+ * Audio Source (C1 Pro BLE Opus stream OR Phone Mic) -> Opus decode -> Local WAV/AVO write
+ * -> Real-time Streaming ASR -> Room persistence + Volume-key/UI/Notification highlight bookmarking.
+ */
+class RecordingSessionCoordinator(
+    private val context: Context,
+    private val db: AppDatabase,
+    private val settingsRepository: SettingsRepository,
+    private val bleManager: C1ProBleManager
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val phoneMic = PhoneMicAudioSource()
+
+    private val _state = MutableStateFlow(LiveRecordingUiState())
+    val state: StateFlow<LiveRecordingUiState> = _state.asStateFlow()
+
+    private var wavWriter: WavFileWriter? = null
+    private var avoStream: FileOutputStream? = null
+    private var opusDecoder: OpusFrameDecoder? = null
+    private var asrClient: StreamingAsrClient? = null
+    private var bleAudioJob: Job? = null
+    private var asrEventJob: Job? = null
+    private var timerJob: Job? = null
+    private var startWallClockMs: Long = 0L
+    private var lastHighlightTimeMs: Long = 0L
+
+    fun selectSource(source: LiveAudioSource) {
+        if (_state.value.isRecording) return
+        _state.update { it.copy(source = source, errorMessage = null) }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun startRecording() {
+        if (_state.value.isRecording) return
+        scope.launch {
+            val settings = settingsRepository.getSettings()
+            val source = _state.value.source
+
+            if (source == LiveAudioSource.C1_PRO_BLE) {
+                val tel = bleManager.telemetry.value
+                if (tel.connectionState != BleConnectionState.READY) {
+                    _state.update { it.copy(errorMessage = "请先在「设备」页连接搜狗 C1 Pro，或切换至「手机麦克风」") }
+                    return@launch
+                }
+                if (tel.uDiskMounted) {
+                    _state.update { it.copy(errorMessage = "录音笔当前处于 USB U盘模式，请先拔掉数据线后再开启蓝牙录音") }
+                    return@launch
+                }
+            }
+
+            val recordingsDir = File(context.filesDir, "recordings").apply { mkdirs() }
+            val stamp = System.currentTimeMillis()
+            val titlePrefix = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(stamp))
+            val wavFile = File(recordingsDir, "rec_$stamp.wav")
+            val avoFile = if (source == LiveAudioSource.C1_PRO_BLE) File(recordingsDir, "rec_$stamp.avo") else null
+
+            var penSid: Int? = null
+            if (source == LiveAudioSource.C1_PRO_BLE) {
+                penSid = bleManager.startLiveRecording(scene = settings.hardwareSettings.defaultRecScene)
+                if (penSid == null) {
+                    _state.update { it.copy(errorMessage = "录音笔启动录音失败，请检查电量和连接状态") }
+                    return@launch
+                }
+            }
+
+            val recordingId = db.recordingDao().insert(
+                RecordingEntity(
+                    penSessionId = penSid,
+                    title = "录音 $titlePrefix",
+                    sourceType = if (source == LiveAudioSource.C1_PRO_BLE) "C1PRO_BLE" else "PHONE_MIC",
+                    wavFilePath = wavFile.absolutePath,
+                    avoFilePath = avoFile?.absolutePath,
+                    createdAtMs = stamp,
+                    durationMs = 0L,
+                    status = "RECORDING"
+                )
+            )
+
+            wavWriter = WavFileWriter(wavFile, sampleRate = 16000, channels = 1)
+            avoStream = avoFile?.let { FileOutputStream(it) }
+            opusDecoder = OpusFrameDecoder()
+            startWallClockMs = System.currentTimeMillis()
+
+            _state.value = LiveRecordingUiState(
+                isRecording = true,
+                activeRecordingId = recordingId,
+                source = source,
+                elapsedMs = 0L,
+                asrStatus = "正在连接实时转写..."
+            )
+
+            startForegroundService(settings.highlightSettings.volumeKeyEnabled)
+            startStreamingAsr(recordingId)
+            startAudioPipeline(source, settings.hardwareSettings.channelMode)
+            startTimer(recordingId)
+        }
+    }
+
+    private fun startStreamingAsr(recordingId: Long) {
+        scope.launch {
+            val settings = settingsRepository.getSettings()
+            val asrConfig = settings.activeStreamingAsr()
+            if (asrConfig.apiKey.isBlank() &&
+                !asrConfig.endpointUrl.contains("127.0.0.1") &&
+                !asrConfig.endpointUrl.contains("localhost")
+            ) {
+                _state.update {
+                    it.copy(asrStatus = "仅本地录音（未配置转写 API Key，录完后可补转写）")
+                }
+                return@launch
+            }
+
+            val client = AsrEngineFactory.createStreamingClient(
+                config = asrConfig,
+                speakerPrefix = settings.speakerSettings.defaultSpeakerPrefix
+            )
+            asrClient = client
+
+            asrEventJob?.cancel()
+            asrEventJob = scope.launch {
+                client.events.collect { event ->
+                    when (event) {
+                        is AsrEvent.Connected -> {
+                            _state.update { it.copy(asrStatus = "实时流式转写中 · ${event.providerName}") }
+                        }
+
+                        is AsrEvent.PartialResult -> {
+                            _state.update { it.copy(partialText = event.text) }
+                        }
+
+                        is AsrEvent.FinalResult -> {
+                            val nowElapsed = (System.currentTimeMillis() - startWallClockMs).coerceAtLeast(0L)
+                            val startMs = if (event.startMs > 0L) event.startMs else nowElapsed
+                            val endMs = if (event.endMs >= startMs) event.endMs else nowElapsed
+                            val seg = TranscriptSegmentEntity(
+                                recordingId = recordingId,
+                                startMs = startMs,
+                                endMs = endMs,
+                                text = event.text,
+                                isFinal = true,
+                                speakerLabel = event.speakerLabel
+                            )
+                            val insertedId = db.transcriptDao().insert(seg)
+                            val saved = seg.copy(id = insertedId)
+                            _state.update {
+                                it.copy(
+                                    partialText = "",
+                                    finalizedSegments = it.finalizedSegments + saved
+                                )
+                            }
+                        }
+
+                        is AsrEvent.Error -> {
+                            _state.update { it.copy(asrStatus = "转写提示：${event.message}") }
+                        }
+
+                        is AsrEvent.Closed -> Unit
+                    }
+                }
+            }
+            client.start()
+        }
+    }
+
+    private fun startAudioPipeline(
+        source: LiveAudioSource,
+        channelMode: com.chadyi.c1pro.audio.AudioChannelMode
+    ) {
+        if (source == LiveAudioSource.C1_PRO_BLE) {
+            bleAudioJob?.cancel()
+            bleAudioJob = scope.launch {
+                bleManager.liveAudioChunks.collect { chunk ->
+                    if (!_state.value.isRecording) return@collect
+                    try {
+                        avoStream?.write(chunk.payload)
+                    } catch (_: Exception) {
+                    }
+                    val frames = opusDecoder?.feedBytes(chunk.payload, channelMode).orEmpty()
+                    if (frames.isNotEmpty()) {
+                        var peak = 0f
+                        for (frame in frames) {
+                            wavWriter?.writePcm(frame.monoPcm16Le)
+                            asrClient?.feedPcm(frame.monoPcm16Le)
+                            if (frame.rmsNormalized > peak) peak = frame.rmsNormalized
+                        }
+                        pushAmplitude(peak)
+                    }
+                }
+            }
+        } else {
+            val started = phoneMic.start(scope) { pcm, rms ->
+                if (!_state.value.isRecording) return@start
+                wavWriter?.writePcm(pcm)
+                asrClient?.feedPcm(pcm)
+                pushAmplitude(rms)
+            }
+            if (!started) {
+                _state.update { it.copy(errorMessage = "无法打开手机麦克风，请授予录音权限") }
+                stopRecording()
+            }
+        }
+    }
+
+    private fun pushAmplitude(level: Float) {
+        _state.update { cur ->
+            val next = (cur.amplitudeHistory.drop(1) + level.coerceIn(0.04f, 1f))
+            cur.copy(liveAmplitude = level, amplitudeHistory = next)
+        }
+    }
+
+    private fun startTimer(recordingId: Long) {
+        timerJob?.cancel()
+        timerJob = scope.launch {
+            while (isActive && _state.value.isRecording) {
+                val elapsed = (System.currentTimeMillis() - startWallClockMs).coerceAtLeast(0L)
+                _state.update { it.copy(elapsedMs = elapsed) }
+                if (elapsed % 5000L < 500L) {
+                    db.recordingDao().updateProgress(recordingId, elapsed, "RECORDING")
+                }
+                delay(250)
+            }
+        }
+    }
+
+    /**
+     * Marks a timestamped highlight bookmark during an active recording.
+     * Triggered from UI button, persistent notification action, or screen-off physical volume key!
+     */
+    fun markHighlight(
+        label: String = "重点",
+        note: String = "",
+        triggerSource: String = "UI_BUTTON"
+    ) {
+        val current = _state.value
+        val recId = current.activeRecordingId ?: return
+        if (!current.isRecording) return
+
+        // Debounce accidental double-triggers within 450 ms (e.g., volume key bounce)
+        val now = System.currentTimeMillis()
+        if (now - lastHighlightTimeMs < 450L) return
+        lastHighlightTimeMs = now
+
+        val tsMs = (now - startWallClockMs).coerceAtLeast(0L)
+        scope.launch {
+            val settings = settingsRepository.getSettings()
+            if (settings.highlightSettings.hapticFeedback) {
+                triggerHapticPulse()
+            }
+            val entity = HighlightEntity(
+                recordingId = recId,
+                timestampMs = tsMs,
+                label = label.ifBlank { "重点" },
+                note = note.trim(),
+                triggerSource = triggerSource
+            )
+            val id = db.highlightDao().insert(entity)
+            val saved = entity.copy(id = id)
+            _state.update { it.copy(highlights = it.highlights + saved) }
+            updateNotificationHighlightCount(_state.value.highlights.size)
+        }
+    }
+
+    fun stopRecording(onFinished: ((Long?) -> Unit)? = null) {
+        if (!_state.value.isRecording) return
+        val recId = _state.value.activeRecordingId
+        val source = _state.value.source
+
+        _state.update { it.copy(isRecording = false, asrStatus = "正在保存录音...") }
+
+        scope.launch {
+            timerJob?.cancel()
+            bleAudioJob?.cancel()
+            phoneMic.stop()
+
+            if (source == LiveAudioSource.C1_PRO_BLE) {
+                val settings = settingsRepository.getSettings()
+                bleManager.stopLiveRecording(deleteOnPen = settings.hardwareSettings.deletePenCopyAfterLiveRecord)
+            }
+
+            asrClient?.stop()
+            delay(450)
+            asrEventJob?.cancel()
+            asrClient = null
+
+            val finalDuration = (wavWriter?.durationMs ?: 0L)
+                .takeIf { it > 0L }
+                ?: (System.currentTimeMillis() - startWallClockMs).coerceAtLeast(0L)
+
+            try {
+                wavWriter?.close()
+            } catch (_: Exception) {
+            }
+            wavWriter = null
+            try {
+                avoStream?.flush()
+                avoStream?.close()
+            } catch (_: Exception) {
+            }
+            avoStream = null
+            opusDecoder = null
+
+            if (recId != null) {
+                db.recordingDao().updateProgress(recId, finalDuration, "DONE")
+            }
+
+            stopForegroundService()
+            _state.update {
+                it.copy(
+                    isRecording = false,
+                    elapsedMs = finalDuration,
+                    partialText = "",
+                    asrStatus = "录音已保存"
+                )
+            }
+            onFinished?.invoke(recId)
+        }
+    }
+
+    private fun triggerHapticPulse() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                v.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startForegroundService(enableVolumeKey: Boolean) {
+        val intent = Intent(context, RecordingForegroundService::class.java).apply {
+            action = RecordingForegroundService.ACTION_START
+            putExtra(RecordingForegroundService.EXTRA_VOLUME_KEY_ENABLED, enableVolumeKey)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    private fun updateNotificationHighlightCount(count: Int) {
+        val intent = Intent(context, RecordingForegroundService::class.java).apply {
+            action = RecordingForegroundService.ACTION_UPDATE_COUNT
+            putExtra(RecordingForegroundService.EXTRA_HIGHLIGHT_COUNT, count)
+        }
+        context.startService(intent)
+    }
+
+    private fun stopForegroundService() {
+        val intent = Intent(context, RecordingForegroundService::class.java).apply {
+            action = RecordingForegroundService.ACTION_STOP
+        }
+        context.startService(intent)
+    }
+}
