@@ -318,12 +318,14 @@ fun SettingsScreen(viewModel: AppViewModel) {
                     item {
                         GroupedSection(
                             title = "流式实时引擎 & 离线批量引擎",
-                            footer = "推荐：零费用离线选「本地离线模型」；云端实时选阿里云 DashScope 或 Deepgram。"
+                            footer = "推荐：零费用离线选「本地离线模型」；中文高精度云端推荐火山引擎豆包大模型（SAUC 实时流式 + AUC Flash 极速文件）、阿里云 DashScope 或 Deepgram。"
                         ) {
                             settings.asrProviders.forEachIndexed { idx, asr ->
                                 if (idx > 0) InsetDivider()
                                 val isStream = asr.id == settings.activeStreamingAsrId
                                 val isBatch = asr.id == settings.activeBatchAsrId
+                                val isVolc = asr.engineType == AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING ||
+                                    asr.engineType == AsrEngineType.VOLCENGINE_FLASH_BATCH
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -335,13 +337,15 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                             Text(asr.name, style = MaterialTheme.typography.titleSmall)
                                             val keyHint = when {
                                                 asr.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE -> "免 Key · 使用已下载本地模型"
-                                                asr.apiKey.isBlank() -> "未填 Key"
+                                                asr.apiKey.isBlank() -> if (isVolc) "未填 App ID / Access Token" else "未填 Key"
+                                                isVolc && asr.appId.isNotBlank() -> "已填 App ID + Token · ${asr.model}"
                                                 else -> "已填 Key · ${asr.model}"
                                             }
+                                            val isMissingKey = keyHint.startsWith("未填")
                                             Text(
                                                 text = keyHint,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = if (keyHint == "未填 Key") AppColors.HighlightAmber else AppColors.TextSecondary
+                                                color = if (isMissingKey) AppColors.HighlightAmber else AppColors.TextSecondary
                                             )
                                         }
                                         IconButton(onClick = { editingAsr = asr }) {
@@ -356,6 +360,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                             onClick = { viewModel.updateAppSettings { it.copy(activeStreamingAsrId = asr.id) } }
                                         )
                                         if (asr.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE ||
+                                            asr.engineType == AsrEngineType.VOLCENGINE_FLASH_BATCH ||
                                             asr.engineType == AsrEngineType.OPENAI_CHUNK_STREAMING ||
                                             asr.engineType == AsrEngineType.CUSTOM_OPENAI_BATCH
                                         ) {
@@ -1341,6 +1346,7 @@ private fun AsrProviderEditorDialog(
     var name by remember { mutableStateOf(initial.name) }
     var engineType by remember { mutableStateOf(initial.engineType) }
     var endpoint by remember { mutableStateOf(initial.endpointUrl) }
+    var appId by remember { mutableStateOf(initial.appId) }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
     var showKey by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(initial.model) }
@@ -1350,6 +1356,10 @@ private fun AsrProviderEditorDialog(
     var punctuation by remember { mutableStateOf(initial.enablePunctuation) }
     var interim by remember { mutableStateOf(initial.interimResults) }
     var chunkSec by remember { mutableIntStateOf(initial.chunkSeconds) }
+
+    val isVolcStreaming = engineType == AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING
+    val isVolcFlash = engineType == AsrEngineType.VOLCENGINE_FLASH_BATCH
+    val isVolc = isVolcStreaming || isVolcFlash
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1364,11 +1374,22 @@ private fun AsrProviderEditorDialog(
                     items(AsrEngineType.entries) { type ->
                         FilterChip(
                             selected = engineType == type,
-                            onClick = { engineType = type },
+                            onClick = {
+                                engineType = type
+                                if (type == AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING && !endpoint.contains("sauc")) {
+                                    endpoint = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+                                    model = "volc.bigasr.sauc.duration"
+                                } else if (type == AsrEngineType.VOLCENGINE_FLASH_BATCH && !endpoint.contains("recognize/flash")) {
+                                    endpoint = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
+                                    model = "volc.bigasr.auc_turbo"
+                                }
+                            },
                             label = {
                                 Text(
                                     when (type) {
                                         AsrEngineType.LOCAL_SHERPA_OFFLINE -> "本地离线模型"
+                                        AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING -> "火山流式 v3"
+                                        AsrEngineType.VOLCENGINE_FLASH_BATCH -> "火山极速文件"
                                         AsrEngineType.DASHSCOPE_REALTIME -> "阿里云 DashScope"
                                         AsrEngineType.DEEPGRAM_REALTIME -> "Deepgram WS"
                                         AsrEngineType.OPENAI_CHUNK_STREAMING -> "OpenAI 分片"
@@ -1381,10 +1402,35 @@ private fun AsrProviderEditorDialog(
                 }
                 if (engineType != AsrEngineType.LOCAL_SHERPA_OFFLINE) {
                     OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (isVolcStreaming) {
+                        val volcWsPresets = listOf(
+                            "双向优化(推荐)" to "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                            "标准双向" to "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel",
+                            "流式整句" to "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(volcWsPresets) { (label, url) ->
+                                FilterChip(
+                                    selected = endpoint == url,
+                                    onClick = { endpoint = url },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                    if (isVolc) {
+                        OutlinedTextField(
+                            value = appId,
+                            onValueChange = { appId = it },
+                            label = { Text("APP ID (X-Api-App-Key，用统一 API Key 可留空)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("API Key") },
+                        label = { Text(if (isVolc) "Access Token / 统一 API Key" else "API Key") },
                         singleLine = true,
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -1394,14 +1440,44 @@ private fun AsrProviderEditorDialog(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("模型名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = { Text(if (isVolc) "Resource ID (X-Api-Resource-Id)" else "模型名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isVolc) {
+                        val resourcePresets = if (isVolcStreaming) {
+                            listOf("volc.bigasr.sauc.duration", "volc.seedasr.sauc.duration", "volc.bigasr.sauc.concurrent")
+                        } else {
+                            listOf("volc.bigasr.auc_turbo", "volc.seedasr.auc")
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(resourcePresets) { resId ->
+                                FilterChip(
+                                    selected = model == resId,
+                                    onClick = { model = resId },
+                                    label = { Text(resId, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "在火山引擎豆包语音控制台获取 APP ID + Access Token（或新版统一 API Key），并确保已开通上方对应的 Resource ID。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppColors.TextTertiary
+                        )
+                    }
                 }
                 OutlinedTextField(value = language, onValueChange = { language = it }, label = { Text("语言 (zh / zh-CN / auto)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = hotwords, onValueChange = { hotwords = it }, label = { Text("热词 / Prompt 引导词") }, modifier = Modifier.fillMaxWidth())
                 GroupedSwitchRow(title = "说话人区分", checked = diarization, onCheckedChange = { diarization = it })
                 GroupedSwitchRow(title = "自动标点", checked = punctuation, onCheckedChange = { punctuation = it })
                 GroupedSwitchRow(title = "显示中间实时字幕", checked = interim, onCheckedChange = { interim = it })
-                if (engineType == AsrEngineType.OPENAI_CHUNK_STREAMING || engineType == AsrEngineType.CUSTOM_OPENAI_BATCH) {
+                if (engineType == AsrEngineType.OPENAI_CHUNK_STREAMING ||
+                    engineType == AsrEngineType.CUSTOM_OPENAI_BATCH ||
+                    engineType == AsrEngineType.VOLCENGINE_FLASH_BATCH
+                ) {
                     Text("分片间隔：$chunkSec 秒", style = MaterialTheme.typography.bodySmall)
                     Slider(value = chunkSec.toFloat(), onValueChange = { chunkSec = it.toInt() }, valueRange = 3f..15f)
                 }
@@ -1418,6 +1494,7 @@ private fun AsrProviderEditorDialog(
                             name = name.trim().ifBlank { initial.name },
                             engineType = engineType,
                             endpointUrl = endpoint.trim(),
+                            appId = appId.trim(),
                             apiKey = apiKey.trim(),
                             model = model.trim(),
                             language = language.trim(),

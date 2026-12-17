@@ -31,6 +31,8 @@ data class LlmProviderConfig(
 @Serializable
 enum class AsrEngineType {
     LOCAL_SHERPA_OFFLINE,
+    VOLCENGINE_BIGMODEL_STREAMING,
+    VOLCENGINE_FLASH_BATCH,
     DASHSCOPE_REALTIME,
     DEEPGRAM_REALTIME,
     OPENAI_CHUNK_STREAMING,
@@ -43,6 +45,7 @@ data class AsrProviderConfig(
     val name: String,
     val engineType: AsrEngineType,
     val endpointUrl: String,
+    val appId: String = "",
     val apiKey: String = "",
     val model: String,
     val language: String = "zh",
@@ -121,7 +124,7 @@ data class ExportSettings(
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val llmProviders: List<LlmProviderConfig> = DefaultPresets.llmProviders(),
     val activeLlmProviderId: String = "openai",
     val asrProviders: List<AsrProviderConfig> = DefaultPresets.asrProviders(),
@@ -192,6 +195,14 @@ object DefaultPresets {
             availableModels = listOf("qwen-max", "qwen-plus", "qwen-turbo")
         ),
         LlmProviderConfig(
+            id = "volcengine_ark",
+            name = "火山方舟 · 豆包大模型",
+            format = LlmApiFormat.OPENAI_COMPATIBLE,
+            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+            model = "doubao-1-5-pro-32k-250115",
+            availableModels = listOf("doubao-1-5-pro-32k-250115", "doubao-1-5-thinking-pro-250415", "deepseek-v3-250324")
+        ),
+        LlmProviderConfig(
             id = "claude",
             name = "Anthropic Claude",
             format = LlmApiFormat.ANTHROPIC_CLAUDE,
@@ -235,6 +246,29 @@ object DefaultPresets {
             enableDiarization = true,
             enablePunctuation = true,
             interimResults = false
+        ),
+        AsrProviderConfig(
+            id = "volcengine_bigmodel_streaming",
+            name = "火山引擎 · 豆包大模型实时流式 (SAUC v3)",
+            engineType = AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING,
+            endpointUrl = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            model = "volc.bigasr.sauc.duration",
+            language = "zh-CN",
+            enableDiarization = false,
+            enablePunctuation = true,
+            interimResults = true
+        ),
+        AsrProviderConfig(
+            id = "volcengine_flash_batch",
+            name = "火山引擎 · 豆包录音极速转写 (AUC Flash + 说话人)",
+            engineType = AsrEngineType.VOLCENGINE_FLASH_BATCH,
+            endpointUrl = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
+            model = "volc.bigasr.auc_turbo",
+            language = "zh-CN",
+            enableDiarization = true,
+            enablePunctuation = true,
+            interimResults = false,
+            chunkSeconds = 6
         ),
         AsrProviderConfig(
             id = "dashscope_paraformer",

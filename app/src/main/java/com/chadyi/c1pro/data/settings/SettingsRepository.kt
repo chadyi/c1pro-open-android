@@ -24,13 +24,41 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    private fun migrateIfNeeded(settings: AppSettings): AppSettings {
+        if (settings.schemaVersion >= 2) return settings
+        val existingAsrIds = settings.asrProviders.map { it.id }.toSet()
+        val newVolcAsr = DefaultPresets.asrProviders().filter {
+            it.id in setOf("volcengine_bigmodel_streaming", "volcengine_flash_batch") && it.id !in existingAsrIds
+        }
+        val existingLlmIds = settings.llmProviders.map { it.id }.toSet()
+        val newVolcLlm = DefaultPresets.llmProviders().filter {
+            it.id == "volcengine_ark" && it.id !in existingLlmIds
+        }
+        val mergedAsr = if (newVolcAsr.isNotEmpty()) {
+            // Insert right after local_sherpa_offline for easy visibility
+            val firstIdx = settings.asrProviders.indexOfFirst { it.id == "local_sherpa_offline" }
+            if (firstIdx >= 0) {
+                settings.asrProviders.take(firstIdx + 1) + newVolcAsr + settings.asrProviders.drop(firstIdx + 1)
+            } else {
+                newVolcAsr + settings.asrProviders
+            }
+        } else {
+            settings.asrProviders
+        }
+        return settings.copy(
+            schemaVersion = 2,
+            asrProviders = mergedAsr,
+            llmProviders = settings.llmProviders + newVolcLlm
+        )
+    }
+
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         val raw = prefs[KEY_SETTINGS_JSON]
         if (raw.isNullOrBlank()) {
             AppSettings()
         } else {
             try {
-                jsonCodec.decodeFromString<AppSettings>(raw)
+                migrateIfNeeded(jsonCodec.decodeFromString<AppSettings>(raw))
             } catch (_: Exception) {
                 AppSettings()
             }
@@ -43,7 +71,7 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[KEY_SETTINGS_JSON]?.let {
                 try {
-                    jsonCodec.decodeFromString<AppSettings>(it)
+                    migrateIfNeeded(jsonCodec.decodeFromString<AppSettings>(it))
                 } catch (_: Exception) {
                     AppSettings()
                 }
@@ -60,7 +88,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun importSettingsJson(rawJson: String): Result<AppSettings> {
         return try {
-            val decoded = jsonCodec.decodeFromString<AppSettings>(rawJson)
+            val decoded = migrateIfNeeded(jsonCodec.decodeFromString<AppSettings>(rawJson))
             context.settingsDataStore.edit { prefs ->
                 prefs[KEY_SETTINGS_JSON] = jsonCodec.encodeToString(decoded)
             }

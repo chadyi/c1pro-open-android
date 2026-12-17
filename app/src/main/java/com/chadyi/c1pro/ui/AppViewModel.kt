@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chadyi.c1pro.C1ProApplication
 import com.chadyi.c1pro.asr.BatchAsrTranscriber
+import com.chadyi.c1pro.asr.VolcengineFlashBatchTranscriber
 import com.chadyi.c1pro.audio.AudioPreprocessConfig
 import com.chadyi.c1pro.audio.PlaybackState
 import com.chadyi.c1pro.audio.WavFileWriter
@@ -439,24 +440,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 fixedGainDb = pre.fixedGainDb,
                 maxAgcGainDb = pre.maxAgcGainDb
             )
-            val result = if (cfg.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE) {
-                val profiles = db.speakerProfileDao().getAllProfiles()
-                localOfflineAsrEngine.transcribeWavFileLocally(
-                    wavFile = wavFile,
-                    asrModelId = curSettings.localModelSettings.activeOfflineAsrModelId,
-                    language = curSettings.localModelSettings.offlineLanguage,
-                    vadThreshold = pre.vadThreshold,
-                    preprocessConfig = preConfig,
-                    enableVoiceprint = curSettings.speakerSettings.localVoiceprintEnabled,
-                    voiceprintModelId = curSettings.localModelSettings.activeVoiceprintModelId,
-                    enrolledProfiles = profiles,
-                    voiceprintThreshold = curSettings.speakerSettings.voiceprintSimilarityThreshold,
-                    speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
-                    onProgress = { p -> _batchTranscribeState.update { it.copy(progress = p) } }
-                )
-            } else {
-                BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
-                    _batchTranscribeState.update { it.copy(progress = p) }
+            val result = when (cfg.engineType) {
+                AsrEngineType.LOCAL_SHERPA_OFFLINE -> {
+                    val profiles = db.speakerProfileDao().getAllProfiles()
+                    localOfflineAsrEngine.transcribeWavFileLocally(
+                        wavFile = wavFile,
+                        asrModelId = curSettings.localModelSettings.activeOfflineAsrModelId,
+                        language = curSettings.localModelSettings.offlineLanguage,
+                        vadThreshold = pre.vadThreshold,
+                        preprocessConfig = preConfig,
+                        enableVoiceprint = curSettings.speakerSettings.localVoiceprintEnabled,
+                        voiceprintModelId = curSettings.localModelSettings.activeVoiceprintModelId,
+                        enrolledProfiles = profiles,
+                        voiceprintThreshold = curSettings.speakerSettings.voiceprintSimilarityThreshold,
+                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
+                        onProgress = { p -> _batchTranscribeState.update { it.copy(progress = p) } }
+                    )
+                }
+
+                AsrEngineType.VOLCENGINE_FLASH_BATCH -> {
+                    VolcengineFlashBatchTranscriber.transcribeWavFile(
+                        config = cfg,
+                        wavFile = wavFile,
+                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix
+                    ) { p ->
+                        _batchTranscribeState.update { it.copy(progress = p) }
+                    }
+                }
+
+                else -> {
+                    BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
+                        _batchTranscribeState.update { it.copy(progress = p) }
+                    }
                 }
             }
 

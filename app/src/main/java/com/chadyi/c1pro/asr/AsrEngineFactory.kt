@@ -31,6 +31,8 @@ object AsrEngineFactory {
                 speakerPrefix = speakerPrefix
             )
 
+            AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING -> VolcengineRealtimeAsrClient(config, speakerPrefix)
+            AsrEngineType.VOLCENGINE_FLASH_BATCH -> VolcengineFlashChunkStreamingAsrClient(config, speakerPrefix)
             AsrEngineType.DASHSCOPE_REALTIME -> DashScopeRealtimeAsrClient(config, speakerPrefix)
             AsrEngineType.DEEPGRAM_REALTIME -> DeepgramRealtimeAsrClient(config, speakerPrefix)
             AsrEngineType.OPENAI_CHUNK_STREAMING,
