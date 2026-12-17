@@ -23,6 +23,7 @@ object AsrEngineFactory {
                 voiceprintEngine = localVoiceprintEngine,
                 asrModelId = settings.localModelSettings.activeOfflineAsrModelId,
                 language = settings.localModelSettings.offlineLanguage,
+                vadThreshold = settings.audioPreprocessSettings.vadThreshold,
                 enableVoiceprint = settings.speakerSettings.localVoiceprintEnabled,
                 voiceprintModelId = settings.localModelSettings.activeVoiceprintModelId,
                 enrolledProfiles = enrolledProfiles,

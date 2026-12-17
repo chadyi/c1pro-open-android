@@ -104,7 +104,7 @@ private enum class SettingsPage(val title: String) {
     PROMPTS("提示词与纪要模板"),
     HIGHLIGHTS("重点标记与物理热键"),
     SPEAKERS("说话人档案与声纹"),
-    HARDWARE("硬件偏好与配置备份")
+    HARDWARE("硬件偏好、音频增益与备份")
 }
 
 @Composable
@@ -252,8 +252,9 @@ fun SettingsScreen(viewModel: AppViewModel) {
                             InsetDivider()
                             GroupedNavRow(
                                 icon = Icons.Outlined.Memory,
-                                title = "硬件偏好与配置备份",
-                                subtitle = "C1 Pro 绑定 Token、双麦声道、配置 JSON 导入导出",
+                                title = "硬件偏好、音频增益与备份",
+                                subtitle = "AGC 音量放大、VAD 灵敏度、双麦声道、配置 JSON",
+                                valueText = if (settings.audioPreprocessSettings.agcEnabled) "+${settings.audioPreprocessSettings.fixedGainDb.toInt()}dB" else "原声",
                                 onClick = { currentPageName = SettingsPage.HARDWARE.name }
                             )
                         }
@@ -831,9 +832,10 @@ fun SettingsScreen(viewModel: AppViewModel) {
                 }
             }
 
-            // ---- SUB-PAGE: HARDWARE & BACKUP ----
+            // ---- SUB-PAGE: HARDWARE, AUDIO PREPROCESS & BACKUP ----
             SettingsPage.HARDWARE -> {
                 val hw = settings.hardwareSettings
+                val pre = settings.audioPreprocessSettings
                 var tokenInput by remember(hw.bindToken) { mutableStateOf(hw.bindToken) }
 
                 LazyColumn(
@@ -841,6 +843,86 @@ fun SettingsScreen(viewModel: AppViewModel) {
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    item {
+                        GroupedSection(
+                            title = "音频预处理与增益（针对 C1 Pro 低音量优化）",
+                            footer = "C1 Pro 硬件为保留大动态余量，原始双麦录音偏轻（约 -55~-70 dBFS），搜狗官方 App 也是在手机端叠加 AGC 后再送转写。开启后正常说话即可清晰拾音，无需大声喊叫。"
+                        ) {
+                            GroupedSwitchRow(
+                                title = "AGC 智能自动增益 + 防爆音限幅",
+                                subtitle = "自动将轻声人声平稳提升至最佳识别响度，安静时不盲目放大底噪",
+                                checked = pre.agcEnabled,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(audioPreprocessSettings = it.audioPreprocessSettings.copy(agcEnabled = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "85Hz 低频高通降噪滤波",
+                                subtitle = "滤除空调低频嗡鸣、桌面震动与衣物摩擦闷响",
+                                checked = pre.highPassEnabled,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(audioPreprocessSettings = it.audioPreprocessSettings.copy(highPassEnabled = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "C1 Pro 基础增益放大：+${pre.fixedGainDb.toInt()} dB（推荐 10~14 dB）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppColors.Ink
+                                )
+                                Slider(
+                                    value = pre.fixedGainDb,
+                                    onValueChange = { v ->
+                                        viewModel.updateAppSettings {
+                                            it.copy(audioPreprocessSettings = it.audioPreprocessSettings.copy(fixedGainDb = v))
+                                        }
+                                    },
+                                    valueRange = 0f..24f,
+                                    colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
+                                )
+                                Text(
+                                    text = "AGC 动态增益上限：+${pre.maxAgcGainDb.toInt()} dB（远距离拾音推荐 20~26 dB）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppColors.Ink
+                                )
+                                Slider(
+                                    value = pre.maxAgcGainDb,
+                                    onValueChange = { v ->
+                                        viewModel.updateAppSettings {
+                                            it.copy(audioPreprocessSettings = it.audioPreprocessSettings.copy(maxAgcGainDb = v))
+                                        }
+                                    },
+                                    valueRange = 0f..30f,
+                                    colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
+                                )
+                                Text(
+                                    text = "离线 VAD 语音检测阈值：${"%.2f".format(pre.vadThreshold)}（越低越容易触发转写，默认 0.28）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppColors.Ink
+                                )
+                                Slider(
+                                    value = pre.vadThreshold,
+                                    onValueChange = { v ->
+                                        viewModel.updateAppSettings {
+                                            it.copy(audioPreprocessSettings = it.audioPreprocessSettings.copy(vadThreshold = v))
+                                        }
+                                    },
+                                    valueRange = 0.12f..0.60f,
+                                    colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
+                                )
+                            }
+                        }
+                    }
+
                     item {
                         GroupedSection(title = "C1 Pro 连接与双麦声道") {
                             Column(

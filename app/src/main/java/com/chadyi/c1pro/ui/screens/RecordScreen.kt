@@ -179,11 +179,15 @@ fun RecordScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val statusText = if (liveState.isRecording) liveState.asrStatus else settings.activeStreamingAsr().name
+                    val isStatusWarning = liveState.isRecording && (
+                        statusText.startsWith("转写提示") || statusText.startsWith("仅本地录音")
+                    )
                     Text(
-                        text = if (liveState.isRecording) liveState.asrStatus else settings.activeStreamingAsr().name,
+                        text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = AppColors.TextSecondary,
-                        maxLines = 1,
+                        color = if (isStatusWarning) AppColors.HighlightAmber else AppColors.TextSecondary,
+                        maxLines = if (isStatusWarning) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )

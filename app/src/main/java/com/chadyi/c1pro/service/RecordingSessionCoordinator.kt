@@ -9,6 +9,8 @@ import android.os.VibratorManager
 import com.chadyi.c1pro.asr.AsrEngineFactory
 import com.chadyi.c1pro.asr.AsrEvent
 import com.chadyi.c1pro.asr.StreamingAsrClient
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
+import com.chadyi.c1pro.audio.AudioPreprocessor
 import com.chadyi.c1pro.audio.DoubleTapDetector
 import com.chadyi.c1pro.audio.OpusFrameDecoder
 import com.chadyi.c1pro.audio.WavFileWriter
@@ -16,6 +18,7 @@ import com.chadyi.c1pro.data.db.AppDatabase
 import com.chadyi.c1pro.data.db.HighlightEntity
 import com.chadyi.c1pro.data.db.RecordingEntity
 import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
+import com.chadyi.c1pro.data.settings.AppSettings
 import com.chadyi.c1pro.data.settings.AsrEngineType
 import com.chadyi.c1pro.data.settings.SettingsRepository
 import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
@@ -23,6 +26,7 @@ import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
 import com.chadyi.c1pro.hardware.c1pro.PhoneMicAudioSource
 import com.chadyi.c1pro.localmodel.LocalOfflineAsrEngine
 import com.chadyi.c1pro.localmodel.LocalVoiceprintEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -81,8 +86,10 @@ class RecordingSessionCoordinator(
     private var wavWriter: WavFileWriter? = null
     private var avoStream: FileOutputStream? = null
     private var opusDecoder: OpusFrameDecoder? = null
+    private var audioPreprocessor: AudioPreprocessor? = null
     private var doubleTapDetector: DoubleTapDetector? = null
     private var asrClient: StreamingAsrClient? = null
+    private var asrClosedSignal: CompletableDeferred<Unit>? = null
     private var bleAudioJob: Job? = null
     private var asrEventJob: Job? = null
     private var timerJob: Job? = null
@@ -147,6 +154,16 @@ class RecordingSessionCoordinator(
             wavWriter = WavFileWriter(wavFile, sampleRate = 16000, channels = 1)
             avoStream = avoFile?.let { FileOutputStream(it) }
             opusDecoder = OpusFrameDecoder()
+            val pre = settings.audioPreprocessSettings
+            audioPreprocessor = AudioPreprocessor(
+                AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    // C1 Pro raw dual-MEMS Opus sits ~20 dB lower than Android phone mic
+                    fixedGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.fixedGainDb else pre.fixedGainDb.coerceAtMost(3f),
+                    maxAgcGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.maxAgcGainDb else pre.maxAgcGainDb.coerceAtMost(16f)
+                )
+            )
             doubleTapDetector = if (settings.highlightSettings.doubleTapPenEnabled) {
                 DoubleTapDetector(settings.highlightSettings.doubleTapSensitivity)
             } else {
@@ -163,82 +180,83 @@ class RecordingSessionCoordinator(
             )
 
             startForegroundService(settings.highlightSettings.volumeKeyEnabled)
-            startStreamingAsr(recordingId)
+            startStreamingAsr(recordingId, settings)
             startAudioPipeline(source, settings.hardwareSettings.channelMode)
             startTimer(recordingId)
         }
     }
 
-    private fun startStreamingAsr(recordingId: Long) {
-        scope.launch {
-            val settings = settingsRepository.getSettings()
-            val asrConfig = settings.activeStreamingAsr()
-            val isLocalOffline = asrConfig.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE
-            if (!isLocalOffline &&
-                asrConfig.apiKey.isBlank() &&
-                !asrConfig.endpointUrl.contains("127.0.0.1") &&
-                !asrConfig.endpointUrl.contains("localhost")
-            ) {
-                _state.update {
-                    it.copy(asrStatus = "仅本地录音（未配置转写 API Key，可切至本地离线模型或录完后补转写）")
-                }
-                return@launch
+    private suspend fun startStreamingAsr(recordingId: Long, settings: AppSettings) {
+        val asrConfig = settings.activeStreamingAsr()
+        val isLocalOffline = asrConfig.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE
+        if (!isLocalOffline &&
+            asrConfig.apiKey.isBlank() &&
+            !asrConfig.endpointUrl.contains("127.0.0.1") &&
+            !asrConfig.endpointUrl.contains("localhost")
+        ) {
+            _state.update {
+                it.copy(asrStatus = "仅本地录音（未配置转写 API Key，可切至本地离线模型或录完后补转写）")
             }
+            return
+        }
 
-            val profiles = db.speakerProfileDao().getAllProfiles()
-            val client = AsrEngineFactory.createStreamingClient(
-                config = asrConfig,
-                settings = settings,
-                localOfflineAsrEngine = localOfflineAsrEngine,
-                localVoiceprintEngine = localVoiceprintEngine,
-                enrolledProfiles = profiles
-            )
-            asrClient = client
+        val profiles = db.speakerProfileDao().getAllProfiles()
+        val client = AsrEngineFactory.createStreamingClient(
+            config = asrConfig,
+            settings = settings,
+            localOfflineAsrEngine = localOfflineAsrEngine,
+            localVoiceprintEngine = localVoiceprintEngine,
+            enrolledProfiles = profiles
+        )
+        asrClient = client
+        val closedDeferred = CompletableDeferred<Unit>()
+        asrClosedSignal = closedDeferred
 
-            asrEventJob?.cancel()
-            asrEventJob = scope.launch {
-                client.events.collect { event ->
-                    when (event) {
-                        is AsrEvent.Connected -> {
-                            _state.update { it.copy(asrStatus = "实时流式转写中 · ${event.providerName}") }
-                        }
+        asrEventJob?.cancel()
+        asrEventJob = scope.launch {
+            client.events.collect { event ->
+                when (event) {
+                    is AsrEvent.Connected -> {
+                        _state.update { it.copy(asrStatus = "实时流式转写中 · ${event.providerName}") }
+                    }
 
-                        is AsrEvent.PartialResult -> {
-                            _state.update { it.copy(partialText = event.text) }
-                        }
+                    is AsrEvent.PartialResult -> {
+                        _state.update { it.copy(partialText = event.text) }
+                    }
 
-                        is AsrEvent.FinalResult -> {
-                            val nowElapsed = (System.currentTimeMillis() - startWallClockMs).coerceAtLeast(0L)
-                            val startMs = if (event.startMs > 0L) event.startMs else nowElapsed
-                            val endMs = if (event.endMs >= startMs) event.endMs else nowElapsed
-                            val seg = TranscriptSegmentEntity(
-                                recordingId = recordingId,
-                                startMs = startMs,
-                                endMs = endMs,
-                                text = event.text,
-                                isFinal = true,
-                                speakerLabel = event.speakerLabel
+                    is AsrEvent.FinalResult -> {
+                        val nowElapsed = (System.currentTimeMillis() - startWallClockMs).coerceAtLeast(0L)
+                        val startMs = if (event.startMs > 0L) event.startMs else nowElapsed
+                        val endMs = if (event.endMs >= startMs) event.endMs else nowElapsed
+                        val seg = TranscriptSegmentEntity(
+                            recordingId = recordingId,
+                            startMs = startMs,
+                            endMs = endMs,
+                            text = event.text,
+                            isFinal = true,
+                            speakerLabel = event.speakerLabel
+                        )
+                        val insertedId = db.transcriptDao().insert(seg)
+                        val saved = seg.copy(id = insertedId)
+                        _state.update {
+                            it.copy(
+                                partialText = "",
+                                finalizedSegments = it.finalizedSegments + saved
                             )
-                            val insertedId = db.transcriptDao().insert(seg)
-                            val saved = seg.copy(id = insertedId)
-                            _state.update {
-                                it.copy(
-                                    partialText = "",
-                                    finalizedSegments = it.finalizedSegments + saved
-                                )
-                            }
                         }
+                    }
 
-                        is AsrEvent.Error -> {
-                            _state.update { it.copy(asrStatus = "转写提示：${event.message}") }
-                        }
+                    is AsrEvent.Error -> {
+                        _state.update { it.copy(asrStatus = "转写提示：${event.message}") }
+                    }
 
-                        is AsrEvent.Closed -> Unit
+                    is AsrEvent.Closed -> {
+                        closedDeferred.complete(Unit)
                     }
                 }
             }
-            client.start()
         }
+        client.start()
     }
 
     private fun startAudioPipeline(
@@ -258,12 +276,16 @@ class RecordingSessionCoordinator(
                     if (frames.isNotEmpty()) {
                         var peak = 0f
                         for (frame in frames) {
-                            wavWriter?.writePcm(frame.monoPcm16Le)
-                            asrClient?.feedPcm(frame.monoPcm16Le)
+                            // Run double-tap detection on RAW PCM before AGC so gain changes never false-trigger
                             if (doubleTapDetector?.feedPcm16Le(frame.monoPcm16Le) == true) {
                                 markHighlight(label = "重点", triggerSource = "PEN_TAP")
                             }
-                            if (frame.rmsNormalized > peak) peak = frame.rmsNormalized
+                            val processed = audioPreprocessor?.processPcm16Le(frame.monoPcm16Le)
+                            val finalPcm = processed?.pcm16Le ?: frame.monoPcm16Le
+                            val level = processed?.rmsNormalized ?: frame.rmsNormalized
+                            wavWriter?.writePcm(finalPcm)
+                            asrClient?.feedPcm(finalPcm)
+                            if (level > peak) peak = level
                         }
                         pushAmplitude(peak)
                     }
@@ -272,12 +294,15 @@ class RecordingSessionCoordinator(
         } else {
             val started = phoneMic.start(scope) { pcm, rms ->
                 if (!_state.value.isRecording) return@start
-                wavWriter?.writePcm(pcm)
-                asrClient?.feedPcm(pcm)
                 if (doubleTapDetector?.feedPcm16Le(pcm) == true) {
                     markHighlight(label = "重点", triggerSource = "PEN_TAP")
                 }
-                pushAmplitude(rms)
+                val processed = audioPreprocessor?.processPcm16Le(pcm)
+                val finalPcm = processed?.pcm16Le ?: pcm
+                val level = processed?.rmsNormalized ?: rms
+                wavWriter?.writePcm(finalPcm)
+                asrClient?.feedPcm(finalPcm)
+                pushAmplitude(level)
             }
             if (!started) {
                 _state.update { it.copy(errorMessage = "无法打开手机麦克风，请授予录音权限") }
@@ -363,9 +388,17 @@ class RecordingSessionCoordinator(
             }
 
             asrClient?.stop()
-            delay(450)
+            val closedSig = asrClosedSignal
+            if (closedSig != null) {
+                withTimeoutOrNull(1800L) { closedSig.await() }
+            } else {
+                delay(450)
+            }
             asrEventJob?.cancel()
             asrClient = null
+            asrClosedSignal = null
+            audioPreprocessor = null
+            doubleTapDetector = null
 
             val finalDuration = (wavWriter?.durationMs ?: 0L)
                 .takeIf { it > 0L }

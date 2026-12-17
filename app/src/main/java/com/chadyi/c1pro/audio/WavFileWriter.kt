@@ -81,15 +81,18 @@ class WavFileWriter(
     companion object {
         /**
          * Decodes a C1 Pro .AVO file (raw concatenated 160-byte stereo Opus frames) into a standard WAV file.
-         * Returns duration in milliseconds.
+         * Applies optional AudioPreprocessor (HPF + smart AGC) so C1 Pro's low-gain raw Opus is
+         * normalized to clear, ASR-ready loudness. Returns duration in milliseconds.
          */
         fun convertAvoToWav(
             avoFile: File,
             wavFile: File,
             channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
-            keepStereo: Boolean = false
+            keepStereo: Boolean = false,
+            preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
         ): Long {
             val decoder = OpusFrameDecoder()
+            val preprocessor = if (!keepStereo && preprocessConfig != null) AudioPreprocessor(preprocessConfig) else null
             val outChannels = if (keepStereo) 2 else 1
             WavFileWriter(wavFile, sampleRate = 16000, channels = outChannels).use { writer ->
                 avoFile.inputStream().use { input ->
@@ -100,7 +103,12 @@ class WavFileWriter(
                         val chunk = if (read == buf.size) buf else buf.copyOf(read)
                         val frames = decoder.feedBytes(chunk, channelMode)
                         for (frame in frames) {
-                            writer.writePcm(if (keepStereo) frame.stereoPcm16Le else frame.monoPcm16Le)
+                            val bytes = if (keepStereo) {
+                                frame.stereoPcm16Le
+                            } else {
+                                preprocessor?.processPcm16Le(frame.monoPcm16Le)?.pcm16Le ?: frame.monoPcm16Le
+                            }
+                            writer.writePcm(bytes)
                         }
                     }
                 }

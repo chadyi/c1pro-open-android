@@ -3,6 +3,8 @@ package com.chadyi.c1pro.localmodel
 import com.chadyi.c1pro.asr.AsrEvent
 import com.chadyi.c1pro.asr.BatchTranscriptSegment
 import com.chadyi.c1pro.asr.StreamingAsrClient
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
+import com.chadyi.c1pro.audio.AudioPreprocessor
 import com.chadyi.c1pro.data.db.SpeakerProfileEntity
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
@@ -20,19 +22,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 /**
  * On-device offline ASR engine powered by sherpa-onnx v2.0.4.
  * Supports SenseVoice, Paraformer, NVIDIA Parakeet TDT, and OpenAI Whisper downloaded at runtime.
- * Integrates Silero VAD + LocalVoiceprintEngine for 100% offline speech-to-text with speaker ID!
+ * Integrates AudioPreprocessor (HPF + smart AGC) + Silero VAD + LocalVoiceprintEngine!
  */
 class LocalOfflineAsrEngine(
     private val modelManager: LocalModelManager,
@@ -115,15 +118,18 @@ class LocalOfflineAsrEngine(
         }
     }
 
-    fun createSileroVad(maxSpeechSec: Float = 12f): Vad? {
+    fun createSileroVad(
+        threshold: Float = 0.28f,
+        maxSpeechSec: Float = 8f
+    ): Vad? {
         val vadFile = modelManager.resolveSingleOnnxFile("silero_vad_int8") ?: return null
         return try {
             val cfg = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = vadFile.absolutePath,
-                    threshold = 0.45f,
+                    threshold = threshold.coerceIn(0.10f, 0.75f),
                     minSilenceDuration = 0.45f,
-                    minSpeechDuration = 0.25f,
+                    minSpeechDuration = 0.20f,
                     windowSize = 512,
                     maxSpeechDuration = maxSpeechSec
                 ),
@@ -156,11 +162,14 @@ class LocalOfflineAsrEngine(
 
     /**
      * Full-file offline transcription using downloaded sherpa-onnx ASR + Silero VAD + optional local voiceprint ID.
+     * Automatically normalizes quiet recordings via AudioPreprocessor before VAD & recognition.
      */
     suspend fun transcribeWavFileLocally(
         wavFile: File,
         asrModelId: String,
         language: String,
+        vadThreshold: Float,
+        preprocessConfig: AudioPreprocessConfig,
         enableVoiceprint: Boolean,
         voiceprintModelId: String,
         enrolledProfiles: List<SpeakerProfileEntity>,
@@ -182,8 +191,23 @@ class LocalOfflineAsrEngine(
 
         val allBytes = wavFile.readBytes()
         val pcmBytes = allBytes.copyOfRange(44, allBytes.size)
-        val allSamples = VoiceprintMath.pcm16LeToFloatArray(pcmBytes)
-        if (allSamples.isEmpty()) return@withContext Result.success(emptyList())
+        val rawSamples = VoiceprintMath.pcm16LeToFloatArray(pcmBytes)
+        if (rawSamples.isEmpty()) return@withContext Result.success(emptyList())
+
+        // Compute overall RMS so a single loud tap never masks a quiet C1 Pro recording
+        var sumSq = 0.0
+        for (s in rawSamples) {
+            sumSq += s.toDouble() * s.toDouble()
+        }
+        val overallRms = sqrt(sumSq / rawSamples.size).toFloat()
+        val allSamples = when {
+            !preprocessConfig.agcEnabled -> rawSamples
+            overallRms < 0.03f -> AudioPreprocessor(preprocessConfig).processFloatSamples(rawSamples)
+            overallRms < 0.07f -> AudioPreprocessor(
+                preprocessConfig.copy(fixedGainDb = 0f, maxAgcGainDb = preprocessConfig.maxAgcGainDb.coerceAtMost(16f))
+            ).processFloatSamples(rawSamples)
+            else -> rawSamples
+        }
 
         val useVp = enableVoiceprint && voiceprintEngine.isReady(voiceprintModelId)
         val clusterer = if (useVp) {
@@ -193,7 +217,7 @@ class LocalOfflineAsrEngine(
         }
 
         val segments = mutableListOf<BatchTranscriptSegment>()
-        val vad = createSileroVad(maxSpeechSec = 14f)
+        val vad = createSileroVad(threshold = vadThreshold, maxSpeechSec = 12f)
 
         try {
             if (vad != null) {
@@ -233,8 +257,7 @@ class LocalOfflineAsrEngine(
                     }
                 }
             } else {
-                // Fallback fixed 10-second windows if Silero VAD isn't downloaded yet
-                val step = 16000 * 10
+                val step = 16000 * 8
                 var pos = 0
                 while (pos < allSamples.size) {
                     val end = minOf(allSamples.size, pos + step)
@@ -283,15 +306,16 @@ class LocalOfflineAsrEngine(
 }
 
 /**
- * Real-time pseudo-streaming local ASR client for live recording (C1 Pro BLE or Phone Mic):
- * Uses Silero VAD (or 4-second sliding chunks if VAD not downloaded) + local sherpa-onnx ASR
- * + live on-device voiceprint identification!
+ * Serialized real-time local streaming ASR client for live recording (C1 Pro BLE or Phone Mic).
+ * Fixes the 320-sample-vs-512-sample Silero VAD framing bug by accumulating arbitrary PCM chunk
+ * sizes into an exact contiguous 512-sample ring buffer on a single serialized worker coroutine!
  */
 class LocalSherpaStreamingAsrClient(
     private val localAsrEngine: LocalOfflineAsrEngine,
     private val voiceprintEngine: LocalVoiceprintEngine,
     private val asrModelId: String,
     private val language: String,
+    private val vadThreshold: Float,
     private val enableVoiceprint: Boolean,
     private val voiceprintModelId: String,
     private val enrolledProfiles: List<SpeakerProfileEntity>,
@@ -307,90 +331,165 @@ class LocalSherpaStreamingAsrClient(
     )
     override val events: Flow<AsrEvent> = _events.asSharedFlow()
 
+    private val pcmChannel = Channel<ByteArray>(capacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val stopped = AtomicBoolean(false)
-    private val pcmAccumulator = ByteArrayOutputStream()
-    private var vad: Vad? = null
-    private var clusterer: OnlineSpeakerClusterer? = null
-    private var useVp: Boolean = false
-    private var totalFedSamples: Long = 0L
 
     override fun start() {
         stopped.set(false)
-        totalFedSamples = 0L
-        synchronized(pcmAccumulator) { pcmAccumulator.reset() }
-
         scope.launch {
             val spec = ModelCatalog.byId(asrModelId)
             val rec = localAsrEngine.ensureRecognizer(asrModelId, language)
             if (rec == null || spec == null) {
                 _events.tryEmit(
-                    AsrEvent.Error("本地模型尚未下载，请前往「设置 -> 离线模型中心」一键下载 ${spec?.name ?: asrModelId}")
+                    AsrEvent.Error("本地模型尚未下载，请前往「设置 -> 离线模型下载中心」下载 ${spec?.name ?: asrModelId}")
                 )
                 return@launch
             }
-            vad = localAsrEngine.createSileroVad(maxSpeechSec = 8f)
-            useVp = enableVoiceprint && voiceprintEngine.isReady(voiceprintModelId)
-            if (useVp) {
-                clusterer = voiceprintEngine.buildSessionClusterer(enrolledProfiles, voiceprintThreshold, speakerPrefix)
+
+            val vad = localAsrEngine.createSileroVad(threshold = vadThreshold, maxSpeechSec = 6f)
+            val useVp = enableVoiceprint && voiceprintEngine.isReady(voiceprintModelId)
+            val clusterer = if (useVp) {
+                voiceprintEngine.buildSessionClusterer(enrolledProfiles, voiceprintThreshold, speakerPrefix)
+            } else {
+                null
             }
-            val vpSuffix = if (useVp) " + 本地声纹" else ""
-            _events.tryEmit(AsrEvent.Connected("本地离线 · ${spec.name}$vpSuffix"))
-        }
-    }
 
-    override fun feedPcm(pcm16Le: ByteArray) {
-        if (stopped.get() || pcm16Le.isEmpty()) return
-        val localVad = vad
+            val modeHint = buildString {
+                append("本地离线 · ${spec.name}")
+                if (vad != null) append(" + VAD")
+                if (useVp) append(" + 声纹")
+            }
+            _events.tryEmit(AsrEvent.Connected(modeHint))
 
-        if (localVad != null) {
-            scope.launch {
-                val samples = VoiceprintMath.pcm16LeToFloatArray(pcm16Le)
-                var offset = 0
-                val win = 512
-                while (offset + win <= samples.size) {
-                    val slice = samples.copyOfRange(offset, offset + win)
-                    localVad.acceptWaveform(slice)
-                    offset += win
-                    while (!localVad.empty()) {
-                        val seg = localVad.front()
-                        localVad.pop()
-                        val startMs = (seg.start * 1000L) / 16000L
-                        val endMs = startMs + (seg.samples.size * 1000L) / 16000L
-                        decodeAndEmit(seg.samples, startMs, endMs)
+            // Contiguous float sample accumulator (handles 320-sample C1 Pro frames cleanly!)
+            val sampleQueue = FloatArray(16000 * 10)
+            var queueLen = 0
+            var totalFedSamples = 0L
+
+            // Live partial preview buffer while user is mid-sentence
+            val partialSpeechBuf = FloatArray(16000 * 6)
+            var partialLen = 0
+            var samplesSinceLastPartial = 0
+
+            try {
+                for (pcmBytes in pcmChannel) {
+                    val incoming = VoiceprintMath.pcm16LeToFloatArray(pcmBytes)
+                    if (incoming.isEmpty()) continue
+
+                    // Append safely to contiguous sampleQueue
+                    if (queueLen + incoming.size > sampleQueue.size) {
+                        queueLen = 0 // safety guard against extreme stall
+                    }
+                    System.arraycopy(incoming, 0, sampleQueue, queueLen, incoming.size)
+                    queueLen += incoming.size
+
+                    if (vad != null) {
+                        val win = 512
+                        var consumed = 0
+                        while (consumed + win <= queueLen) {
+                            val slice = sampleQueue.copyOfRange(consumed, consumed + win)
+                            vad.acceptWaveform(slice)
+                            consumed += win
+
+                            if (vad.isSpeechDetected()) {
+                                val room = partialSpeechBuf.size - partialLen
+                                val copyN = minOf(win, room)
+                                if (copyN > 0) {
+                                    System.arraycopy(slice, 0, partialSpeechBuf, partialLen, copyN)
+                                    partialLen += copyN
+                                    samplesSinceLastPartial += copyN
+                                }
+                                // Emit live interim subtitle every ~1.6s while speaking
+                                if (partialLen >= 16000 && samplesSinceLastPartial >= 25600) {
+                                    samplesSinceLastPartial = 0
+                                    val preview = localAsrEngine.decodeSamples(
+                                        partialSpeechBuf.copyOf(partialLen),
+                                        asrModelId,
+                                        language
+                                    )
+                                    if (preview.isNotBlank()) {
+                                        _events.tryEmit(AsrEvent.PartialResult(preview, (totalFedSamples * 1000L) / 16000L))
+                                    }
+                                }
+                            } else if (partialLen > 0) {
+                                partialLen = 0
+                                samplesSinceLastPartial = 0
+                            }
+
+                            while (!vad.empty()) {
+                                val seg = vad.front()
+                                vad.pop()
+                                partialLen = 0
+                                samplesSinceLastPartial = 0
+                                val startMs = (seg.start * 1000L) / 16000L
+                                val endMs = startMs + (seg.samples.size * 1000L) / 16000L
+                                decodeAndEmit(seg.samples, startMs, endMs, useVp, clusterer)
+                            }
+                            totalFedSamples += win
+                        }
+                        // Shift leftover <512 tail samples to front (ZERO dropped samples!)
+                        val leftover = queueLen - consumed
+                        if (leftover > 0 && consumed > 0) {
+                            System.arraycopy(sampleQueue, consumed, sampleQueue, 0, leftover)
+                        }
+                        queueLen = leftover
+                    } else {
+                        // Clean 3.5-second fixed window fallback when Silero VAD isn't installed
+                        val chunkSamples = (16000 * 3.5f).toInt()
+                        while (queueLen >= chunkSamples) {
+                            val chunk = sampleQueue.copyOfRange(0, chunkSamples)
+                            val startMs = (totalFedSamples * 1000L) / 16000L
+                            val endMs = startMs + (chunkSamples * 1000L) / 16000L
+                            totalFedSamples += chunkSamples
+                            val leftover = queueLen - chunkSamples
+                            if (leftover > 0) {
+                                System.arraycopy(sampleQueue, chunkSamples, sampleQueue, 0, leftover)
+                            }
+                            queueLen = leftover
+                            decodeAndEmit(chunk, startMs, endMs, useVp, clusterer)
+                        }
                     }
                 }
-            }
-        } else {
-            // 4-second chunk fallback when Silero VAD isn't downloaded
-            val thresholdBytes = 4 * 32_000
-            var ready: ByteArray? = null
-            var startSample = 0L
-            synchronized(pcmAccumulator) {
-                pcmAccumulator.write(pcm16Le)
-                if (pcmAccumulator.size() >= thresholdBytes) {
-                    ready = pcmAccumulator.toByteArray()
-                    pcmAccumulator.reset()
-                    startSample = totalFedSamples
-                    totalFedSamples += ready!!.size / 2
+
+                // Flush trailing audio on stop()
+                if (vad != null) {
+                    if (queueLen > 0) {
+                        val padded = FloatArray(512)
+                        System.arraycopy(sampleQueue, 0, padded, 0, minOf(queueLen, 512))
+                        vad.acceptWaveform(padded)
+                    }
+                    vad.flush()
+                    while (!vad.empty()) {
+                        val seg = vad.front()
+                        vad.pop()
+                        val startMs = (seg.start * 1000L) / 16000L
+                        val endMs = startMs + (seg.samples.size * 1000L) / 16000L
+                        decodeAndEmit(seg.samples, startMs, endMs, useVp, clusterer)
+                    }
+                } else if (queueLen >= 4800) {
+                    val tail = sampleQueue.copyOfRange(0, queueLen)
+                    val startMs = (totalFedSamples * 1000L) / 16000L
+                    decodeAndEmit(tail, startMs, startMs + (tail.size * 1000L) / 16000L, useVp, clusterer)
                 }
-            }
-            ready?.let { bytes ->
-                scope.launch {
-                    val samples = VoiceprintMath.pcm16LeToFloatArray(bytes)
-                    val startMs = (startSample * 1000L) / 16000L
-                    val endMs = startMs + (samples.size * 1000L) / 16000L
-                    decodeAndEmit(samples, startMs, endMs)
-                }
+            } finally {
+                vad?.release()
+                _events.tryEmit(AsrEvent.Closed)
             }
         }
     }
 
-    private fun decodeAndEmit(samples: FloatArray, startMs: Long, endMs: Long) {
+    private fun decodeAndEmit(
+        samples: FloatArray,
+        startMs: Long,
+        endMs: Long,
+        useVp: Boolean,
+        clusterer: OnlineSpeakerClusterer?
+    ) {
         val text = localAsrEngine.decodeSamples(samples, asrModelId, language)
         if (text.isBlank()) return
         val speakerLabel = if (useVp && clusterer != null) {
             voiceprintEngine.extractEmbedding(samples, voiceprintModelId)?.let { emb ->
-                clusterer!!.identify(emb).speakerLabel
+                clusterer.identify(emb).speakerLabel
             }.orEmpty()
         } else {
             ""
@@ -398,36 +497,13 @@ class LocalSherpaStreamingAsrClient(
         _events.tryEmit(AsrEvent.FinalResult(text, startMs, endMs, speakerLabel))
     }
 
+    override fun feedPcm(pcm16Le: ByteArray) {
+        if (stopped.get() || pcm16Le.isEmpty()) return
+        pcmChannel.trySend(pcm16Le)
+    }
+
     override fun stop() {
         if (stopped.getAndSet(true)) return
-        scope.launch {
-            try {
-                vad?.let { v ->
-                    v.flush()
-                    while (!v.empty()) {
-                        val seg = v.front()
-                        v.pop()
-                        val startMs = (seg.start * 1000L) / 16000L
-                        val endMs = startMs + (seg.samples.size * 1000L) / 16000L
-                        decodeAndEmit(seg.samples, startMs, endMs)
-                    }
-                    v.release()
-                }
-                vad = null
-                val rem = synchronized(pcmAccumulator) {
-                    val b = pcmAccumulator.toByteArray()
-                    pcmAccumulator.reset()
-                    b
-                }
-                if (rem.size >= 16_000) {
-                    val samples = VoiceprintMath.pcm16LeToFloatArray(rem)
-                    val startMs = (totalFedSamples * 1000L) / 16000L
-                    decodeAndEmit(samples, startMs, startMs + (samples.size * 1000L) / 16000L)
-                }
-            } finally {
-                _events.tryEmit(AsrEvent.Closed)
-                scope.cancel()
-            }
-        }
+        pcmChannel.close()
     }
 }

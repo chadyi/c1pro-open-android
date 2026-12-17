@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,8 +13,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.sqrt
 
 /**
- * Fallback 16 kHz mono PCM16 audio capture using the Android phone's built-in microphone,
- * allowing full streaming transcription, highlight bookmarking, and AI summaries even without the pen.
+ * Fallback 16 kHz mono PCM16 audio capture using the Android phone's built-in microphone.
+ * Uses AudioSource.MIC (better consistent gain across OEM Android ROMs than VOICE_RECOGNITION)
+ * plus optional hardware NoiseSuppressor, feeding into our AudioPreprocessor AGC pipeline.
  */
 class PhoneMicAudioSource {
 
@@ -22,6 +24,7 @@ class PhoneMicAudioSource {
     }
 
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var captureJob: Job? = null
 
     @SuppressLint("MissingPermission")
@@ -38,7 +41,7 @@ class PhoneMicAudioSource {
 
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -54,6 +57,15 @@ class PhoneMicAudioSource {
         }
 
         audioRecord = record
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply {
+                    enabled = true
+                }
+            }
+        } catch (_: Exception) {
+        }
+
         record.startRecording()
 
         captureJob = scope.launch(Dispatchers.IO) {
@@ -81,6 +93,11 @@ class PhoneMicAudioSource {
     fun stop() {
         captureJob?.cancel()
         captureJob = null
+        try {
+            noiseSuppressor?.release()
+        } catch (_: Exception) {
+        }
+        noiseSuppressor = null
         try {
             audioRecord?.stop()
         } catch (_: Exception) {

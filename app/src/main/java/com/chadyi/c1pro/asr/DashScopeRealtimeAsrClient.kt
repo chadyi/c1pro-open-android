@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -120,9 +121,8 @@ class DashScopeRealtimeAsrClient(
                     put("sample_rate", 16000)
                     put("disfluency_removal_enabled", false)
                     put("punctuation_prediction_enabled", config.enablePunctuation)
-                    if (config.enableDiarization) {
-                        put("diarization_enabled", true)
-                    }
+                    // Note: paraformer-realtime-v2 WebSocket does not accept diarization_enabled
+                    // (diarization is batch filetrans only; passing it causes InvalidParameter task-failed).
                     if (langHints.isNotEmpty()) {
                         putJsonArray("language_hints") {
                             langHints.forEach { add(JsonPrimitive(it)) }
@@ -143,7 +143,7 @@ class DashScopeRealtimeAsrClient(
         try {
             val root = json.parseToJsonElement(raw).jsonObject
             val header = root["header"]?.jsonObject ?: return
-            val event = header["event"]?.jsonPrimitive?.content ?: return
+            val event = header["event"]?.jsonPrimitive?.contentOrNull ?: return
             when (event) {
                 "task-started" -> {
                     taskStarted.set(true)
@@ -157,7 +157,7 @@ class DashScopeRealtimeAsrClient(
                         ?.jsonObject?.get("sentence")
                         ?.jsonObject ?: return
 
-                    val text = sentence["text"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val text = sentence["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (text.isEmpty()) return
 
                     val beginMs = sentence["begin_time"]?.jsonPrimitive?.longOrNull ?: 0L
@@ -176,8 +176,10 @@ class DashScopeRealtimeAsrClient(
                 }
 
                 "task-failed" -> {
-                    val errMsg = header["error_message"]?.jsonPrimitive?.content ?: "识别任务失败"
-                    _events.tryEmit(AsrEvent.Error("DashScope: $errMsg"))
+                    val errCode = header["error_code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val errMsg = header["error_message"]?.jsonPrimitive?.contentOrNull ?: "识别任务失败"
+                    val detail = if (errCode.isNotBlank()) "$errCode: $errMsg" else errMsg
+                    _events.tryEmit(AsrEvent.Error("DashScope: $detail"))
                 }
 
                 "task-finished" -> {

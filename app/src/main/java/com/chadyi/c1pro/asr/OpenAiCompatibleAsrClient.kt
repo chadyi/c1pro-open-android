@@ -156,8 +156,8 @@ class OpenAiChunkStreamingAsrClient(
     private fun dispatchChunk(pcm: ByteArray, startMs: Long, endMs: Long, closeAfter: Boolean = false) {
         scope.launch {
             try {
-                // Skip near-silent chunks to prevent Whisper silence hallucinations
-                if (computeRms(pcm) > 0.004) {
+                // Skip pure dead silence (lowered from 0.004 to 0.0018 for quiet mics)
+                if (computeRms(pcm) > 0.0018) {
                     val wavBytes = wrapPcmAsWav(pcm)
                     val segments = BatchAsrTranscriber.transcribeWavBytes(config, wavBytes, startMs, okHttpClient, json)
                     for (seg in segments) {
@@ -233,6 +233,8 @@ object BatchAsrTranscriber {
         client: OkHttpClient,
         json: Json
     ): List<BatchTranscriptSegment> {
+        val modelName = config.model.ifBlank { "whisper-1" }
+        val useVerboseJson = modelName.contains("whisper", ignoreCase = true)
         val bodyBuilder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart(
@@ -240,8 +242,8 @@ object BatchAsrTranscriber {
                 "audio.wav",
                 wavBytes.toRequestBody("audio/wav".toMediaType())
             )
-            .addFormDataPart("model", config.model.ifBlank { "whisper-1" })
-            .addFormDataPart("response_format", "verbose_json")
+            .addFormDataPart("model", modelName)
+            .addFormDataPart("response_format", if (useVerboseJson) "verbose_json" else "json")
 
         if (config.language.isNotBlank()) {
             val lang = config.language.substringBefore("-").trim()

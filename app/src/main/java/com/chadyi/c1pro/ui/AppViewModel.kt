@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chadyi.c1pro.C1ProApplication
 import com.chadyi.c1pro.asr.BatchAsrTranscriber
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
 import com.chadyi.c1pro.audio.PlaybackState
 import com.chadyi.c1pro.audio.WavFileWriter
 import com.chadyi.c1pro.data.db.HighlightEntity
@@ -431,12 +432,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             db.recordingDao().updateProgress(recordingId, rec.durationMs, "TRANSCRIBING")
 
+            val pre = curSettings.audioPreprocessSettings
+            val preConfig = AudioPreprocessConfig(
+                highPassEnabled = pre.highPassEnabled,
+                agcEnabled = pre.agcEnabled,
+                fixedGainDb = pre.fixedGainDb,
+                maxAgcGainDb = pre.maxAgcGainDb
+            )
             val result = if (cfg.engineType == AsrEngineType.LOCAL_SHERPA_OFFLINE) {
                 val profiles = db.speakerProfileDao().getAllProfiles()
                 localOfflineAsrEngine.transcribeWavFileLocally(
                     wavFile = wavFile,
                     asrModelId = curSettings.localModelSettings.activeOfflineAsrModelId,
                     language = curSettings.localModelSettings.offlineLanguage,
+                    vadThreshold = pre.vadThreshold,
+                    preprocessConfig = preConfig,
                     enableVoiceprint = curSettings.speakerSettings.localVoiceprintEnabled,
                     voiceprintModelId = curSettings.localModelSettings.activeVoiceprintModelId,
                     enrolledProfiles = profiles,
@@ -641,10 +651,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val pre = settings.value.audioPreprocessSettings
             val durationMs = WavFileWriter.convertAvoToWav(
                 avoFile = avoFile,
                 wavFile = wavFile,
-                channelMode = settings.value.hardwareSettings.channelMode
+                channelMode = settings.value.hardwareSettings.channelMode,
+                preprocessConfig = AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    fixedGainDb = pre.fixedGainDb,
+                    maxAgcGainDb = pre.maxAgcGainDb
+                )
             )
             val createdMs = session.sessionId.toLong() * 1000L
             val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(createdMs))
@@ -682,10 +699,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importFromUsbFolder(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val pre = settings.value.audioPreprocessSettings
+            val preConfig = AudioPreprocessConfig(
+                highPassEnabled = pre.highPassEnabled,
+                agcEnabled = pre.agcEnabled,
+                fixedGainDb = pre.fixedGainDb,
+                maxAgcGainDb = pre.maxAgcGainDb
+            )
             val imported = usbImportManager.importFolderTree(
                 treeUri = treeUri,
                 targetDir = dir,
-                channelMode = settings.value.hardwareSettings.channelMode
+                channelMode = settings.value.hardwareSettings.channelMode,
+                preprocessConfig = preConfig
             )
             for (item in imported) {
                 db.recordingDao().insert(
@@ -707,10 +732,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importSingleAudioFile(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val pre = settings.value.audioPreprocessSettings
+            val preConfig = AudioPreprocessConfig(
+                highPassEnabled = pre.highPassEnabled,
+                agcEnabled = pre.agcEnabled,
+                fixedGainDb = pre.fixedGainDb,
+                maxAgcGainDb = pre.maxAgcGainDb
+            )
             val item = usbImportManager.importSingleUri(
                 uri = uri,
                 targetDir = dir,
-                channelMode = settings.value.hardwareSettings.channelMode
+                channelMode = settings.value.hardwareSettings.channelMode,
+                preprocessConfig = preConfig
             )
             if (item == null) {
                 showToast("导入失败，无法读取该文件")

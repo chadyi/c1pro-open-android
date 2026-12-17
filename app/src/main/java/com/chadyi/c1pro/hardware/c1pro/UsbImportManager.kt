@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.chadyi.c1pro.audio.AudioChannelMode
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
 import com.chadyi.c1pro.audio.WavFileWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,17 +28,19 @@ class UsbImportManager(private val context: Context) {
     suspend fun importSingleUri(
         uri: Uri,
         targetDir: File,
-        channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX
+        channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
+        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
     ): ImportedUsbAudio? = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromSingleUri(context, uri)
         val name = doc?.name ?: "import_${System.currentTimeMillis()}.wav"
-        importDocumentFile(uri, name, targetDir, channelMode)
+        importDocumentFile(uri, name, targetDir, channelMode, preprocessConfig = preprocessConfig)
     }
 
     suspend fun importFolderTree(
         treeUri: Uri,
         targetDir: File,
-        channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX
+        channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
+        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
     ): List<ImportedUsbAudio> = withContext(Dispatchers.IO) {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
         val found = mutableListOf<DocumentFile>()
@@ -60,7 +63,8 @@ class UsbImportManager(private val context: Context) {
                 fileName = chosen.name ?: "recording.wav",
                 targetDir = targetDir,
                 channelMode = channelMode,
-                parentHint = chosen.parentFile?.name
+                parentHint = chosen.parentFile?.name,
+                preprocessConfig = preprocessConfig
             )
             if (imported != null) results.add(imported)
         }
@@ -86,7 +90,8 @@ class UsbImportManager(private val context: Context) {
         fileName: String,
         targetDir: File,
         channelMode: AudioChannelMode,
-        parentHint: String? = null
+        parentHint: String? = null,
+        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
     ): ImportedUsbAudio? {
         targetDir.mkdirs()
         val stamp = System.currentTimeMillis()
@@ -103,7 +108,12 @@ class UsbImportManager(private val context: Context) {
                 FileOutputStream(avoFile).use { dst -> src.copyTo(dst) }
             }
             val wavFile = File(targetDir, "usb_${stamp}.wav")
-            val durationMs = WavFileWriter.convertAvoToWav(avoFile, wavFile, channelMode)
+            val durationMs = WavFileWriter.convertAvoToWav(
+                avoFile = avoFile,
+                wavFile = wavFile,
+                channelMode = channelMode,
+                preprocessConfig = preprocessConfig
+            )
             ImportedUsbAudio(
                 title = baseTitle,
                 wavFile = wavFile,

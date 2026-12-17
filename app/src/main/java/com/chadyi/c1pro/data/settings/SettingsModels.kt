@@ -88,6 +88,15 @@ data class HardwareSettings(
 )
 
 @Serializable
+data class AudioPreprocessSettings(
+    val agcEnabled: Boolean = true,
+    val highPassEnabled: Boolean = true,
+    val fixedGainDb: Float = 12f,
+    val maxAgcGainDb: Float = 24f,
+    val vadThreshold: Float = 0.28f
+)
+
+@Serializable
 data class LocalModelSettings(
     val activeOfflineAsrModelId: String = "sensevoice_int8",
     val activeVoiceprintModelId: String = "campplus_zh_en",
@@ -124,6 +133,7 @@ data class AppSettings(
     val activeTemplateId: String = "meeting_highlight_focus",
     val highlightSettings: HighlightSettings = HighlightSettings(),
     val hardwareSettings: HardwareSettings = HardwareSettings(),
+    val audioPreprocessSettings: AudioPreprocessSettings = AudioPreprocessSettings(),
     val localModelSettings: LocalModelSettings = LocalModelSettings(),
     val speakerSettings: SpeakerSettings = SpeakerSettings(),
     val exportSettings: ExportSettings = ExportSettings()
