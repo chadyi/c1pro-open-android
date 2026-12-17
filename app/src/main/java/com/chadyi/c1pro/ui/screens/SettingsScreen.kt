@@ -1378,18 +1378,18 @@ private fun AsrProviderEditorDialog(
                                 engineType = type
                                 if (type == AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING && !endpoint.contains("sauc")) {
                                     endpoint = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
-                                    model = "volc.bigasr.sauc.duration"
-                                } else if (type == AsrEngineType.VOLCENGINE_FLASH_BATCH && !endpoint.contains("recognize/flash")) {
-                                    endpoint = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
-                                    model = "volc.bigasr.auc_turbo"
+                                    model = "volc.seedasr.sauc.duration"
+                                } else if (type == AsrEngineType.VOLCENGINE_FLASH_BATCH && !endpoint.contains("/auc/bigmodel/")) {
+                                    endpoint = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit"
+                                    model = "volc.seedasr.auc"
                                 }
                             },
                             label = {
                                 Text(
                                     when (type) {
                                         AsrEngineType.LOCAL_SHERPA_OFFLINE -> "本地离线模型"
-                                        AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING -> "火山流式 v3"
-                                        AsrEngineType.VOLCENGINE_FLASH_BATCH -> "火山极速文件"
+                                        AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING -> "火山流式 2.0"
+                                        AsrEngineType.VOLCENGINE_FLASH_BATCH -> "火山录音文件 2.0"
                                         AsrEngineType.DASHSCOPE_REALTIME -> "阿里云 DashScope"
                                         AsrEngineType.DEEPGRAM_REALTIME -> "Deepgram WS"
                                         AsrEngineType.OPENAI_CHUNK_STREAMING -> "OpenAI 分片"
@@ -1413,6 +1413,23 @@ private fun AsrProviderEditorDialog(
                                 FilterChip(
                                     selected = endpoint == url,
                                     onClick = { endpoint = url },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    } else if (isVolcFlash) {
+                        val volcFilePresets = listOf(
+                            "录音文件2.0 (submit)" to "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+                            "极速版 (flash)" to "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(volcFilePresets) { (label, url) ->
+                                FilterChip(
+                                    selected = endpoint == url,
+                                    onClick = {
+                                        endpoint = url
+                                        model = if (url.contains("recognize/flash")) "volc.bigasr.auc_turbo" else "volc.seedasr.auc"
+                                    },
                                     label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
@@ -1449,9 +1466,9 @@ private fun AsrProviderEditorDialog(
                     )
                     if (isVolc) {
                         val resourcePresets = if (isVolcStreaming) {
-                            listOf("volc.bigasr.sauc.duration", "volc.seedasr.sauc.duration", "volc.bigasr.sauc.concurrent")
+                            listOf("volc.seedasr.sauc.duration", "volc.seedasr.sauc.concurrent", "volc.bigasr.sauc.duration")
                         } else {
-                            listOf("volc.bigasr.auc_turbo", "volc.seedasr.auc")
+                            listOf("volc.seedasr.auc", "volc.bigasr.auc", "volc.bigasr.auc_turbo")
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(resourcePresets) { resId ->
@@ -1463,7 +1480,7 @@ private fun AsrProviderEditorDialog(
                             }
                         }
                         Text(
-                            text = "在火山引擎豆包语音控制台获取 APP ID + Access Token（或新版统一 API Key），并确保已开通上方对应的 Resource ID。",
+                            text = "已默认适配火山「流式语音识别 2.0」(volc.seedasr.sauc.duration) 与「录音文件识别 2.0」(volc.seedasr.auc)；填 APP ID + Access Token，或直接填新版 API Key 即可。",
                             style = MaterialTheme.typography.bodySmall,
                             color = AppColors.TextTertiary
                         )

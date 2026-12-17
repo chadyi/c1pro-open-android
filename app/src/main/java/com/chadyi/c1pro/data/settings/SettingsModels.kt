@@ -124,7 +124,7 @@ data class ExportSettings(
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val llmProviders: List<LlmProviderConfig> = DefaultPresets.llmProviders(),
     val activeLlmProviderId: String = "openai",
     val asrProviders: List<AsrProviderConfig> = DefaultPresets.asrProviders(),
@@ -249,10 +249,10 @@ object DefaultPresets {
         ),
         AsrProviderConfig(
             id = "volcengine_bigmodel_streaming",
-            name = "火山引擎 · 豆包大模型实时流式 (SAUC v3)",
+            name = "火山引擎 · 流式语音识别 2.0 (Seed-ASR 2.0)",
             engineType = AsrEngineType.VOLCENGINE_BIGMODEL_STREAMING,
             endpointUrl = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
-            model = "volc.bigasr.sauc.duration",
+            model = "volc.seedasr.sauc.duration",
             language = "zh-CN",
             enableDiarization = false,
             enablePunctuation = true,
@@ -260,10 +260,10 @@ object DefaultPresets {
         ),
         AsrProviderConfig(
             id = "volcengine_flash_batch",
-            name = "火山引擎 · 豆包录音极速转写 (AUC Flash + 说话人)",
+            name = "火山引擎 · 录音文件识别 2.0 (Seed-ASR 2.0 + 说话人)",
             engineType = AsrEngineType.VOLCENGINE_FLASH_BATCH,
-            endpointUrl = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
-            model = "volc.bigasr.auc_turbo",
+            endpointUrl = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+            model = "volc.seedasr.auc",
             language = "zh-CN",
             enableDiarization = true,
             enablePunctuation = true,

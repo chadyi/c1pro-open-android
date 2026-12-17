@@ -110,14 +110,14 @@ class VolcengineAsrProtocolTest {
             endpointUrl = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
             appId = "123456",
             apiKey = "tok_abc",
-            model = "volc.bigasr.sauc.duration"
+            model = "volc.seedasr.sauc.duration"
         )
         val b1 = Request.Builder().url("https://openspeech.bytedance.com")
         VolcengineAsrProtocol.applyAuthHeaders(b1, cfg1, "cid-1", VolcengineAsrProtocol.DEFAULT_STREAMING_RESOURCE_ID)
         val r1 = b1.build()
         assertEquals("123456", r1.header("X-Api-App-Key"))
         assertEquals("tok_abc", r1.header("X-Api-Access-Key"))
-        assertEquals("volc.bigasr.sauc.duration", r1.header("X-Api-Resource-Id"))
+        assertEquals("volc.seedasr.sauc.duration", r1.header("X-Api-Resource-Id"))
         assertEquals("cid-1", r1.header("X-Api-Connect-Id"))
 
         val cfg2 = cfg1.copy(appId = "", apiKey = "999888:tok_xyz")
@@ -127,12 +127,18 @@ class VolcengineAsrProtocolTest {
         assertEquals("999888", r2.header("X-Api-App-Key"))
         assertEquals("tok_xyz", r2.header("X-Api-Access-Key"))
 
-        val cfg3 = cfg1.copy(appId = "", apiKey = "unified_api_key_only")
+        val cfg3 = cfg1.copy(appId = "", apiKey = "unified_api_key_only", model = "")
         val b3 = Request.Builder().url("https://openspeech.bytedance.com")
-        VolcengineAsrProtocol.applyAuthHeaders(b3, cfg3, "cid-3", VolcengineAsrProtocol.DEFAULT_FLASH_RESOURCE_ID, isHttpFlash = true)
+        VolcengineAsrProtocol.applyAuthHeaders(b3, cfg3, "cid-3", VolcengineAsrProtocol.DEFAULT_FILE_RESOURCE_ID, isHttpFlash = true)
         val r3 = b3.build()
         assertEquals("unified_api_key_only", r3.header("X-Api-Key"))
+        assertEquals("volc.seedasr.auc", r3.header("X-Api-Resource-Id"))
         assertEquals("cid-3", r3.header("X-Api-Request-Id"))
         assertEquals("-1", r3.header("X-Api-Sequence"))
+
+        assertEquals(
+            "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query",
+            VolcengineAsrProtocol.deriveQueryUrl("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit")
+        )
     }
 }

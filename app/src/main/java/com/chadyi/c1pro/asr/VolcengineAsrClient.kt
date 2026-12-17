@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -95,8 +96,18 @@ object VolcengineAsrProtocol {
     const val COMPRESS_NONE = 0x0
     const val COMPRESS_GZIP = 0x1
 
-    const val DEFAULT_STREAMING_RESOURCE_ID = "volc.bigasr.sauc.duration"
+    const val DEFAULT_STREAMING_RESOURCE_ID = "volc.seedasr.sauc.duration"
+    const val DEFAULT_FILE_RESOURCE_ID = "volc.seedasr.auc"
     const val DEFAULT_FLASH_RESOURCE_ID = "volc.bigasr.auc_turbo"
+
+    fun deriveQueryUrl(submitUrl: String): String {
+        val trimmed = submitUrl.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/submit") -> trimmed.removeSuffix("/submit") + "/query"
+            trimmed.endsWith("/query") -> trimmed
+            else -> "$trimmed/query"
+        }
+    }
 
     fun gzip(data: ByteArray): ByteArray {
         val bos = ByteArrayOutputStream()
@@ -570,9 +581,10 @@ class VolcengineRealtimeAsrClient(
 }
 
 /**
- * Volcengine Doubao AUC Flash v3 synchronous batch transcriber.
+ * Volcengine Doubao Audio File Recognition 2.0 (volc.seedasr.auc via /submit + /query)
+ * AND legacy/turbo Flash sync recognition (volc.bigasr.auc_turbo via /recognize/flash).
  * Uploads Base64 WAV chunks directly without requiring OSS/TOS object storage,
- * and supports speaker diarization (`enable_speaker_info: true`) + timestamps!
+ * supporting multi-language/dialect recognition + speaker diarization (`enable_speaker_info`).
  */
 object VolcengineFlashBatchTranscriber {
 
@@ -590,7 +602,7 @@ object VolcengineFlashBatchTranscriber {
     ): Result<List<BatchTranscriptSegment>> = withContext(Dispatchers.IO) {
         if (!wavFile.exists()) return@withContext Result.failure(IllegalArgumentException("音频文件不存在"))
         if (config.apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("请先在「设置 -> 语音转写引擎」填写火山引擎 Access Token / API Key"))
+            return@withContext Result.failure(IllegalStateException("请先在「设置 -> 语音转写引擎」填写火山引擎 API Key / Access Token"))
         }
 
         val client = defaultHttpClient()
@@ -603,8 +615,8 @@ object VolcengineFlashBatchTranscriber {
             }
             val pcmData = allBytes.copyOfRange(44, allBytes.size)
             val bytesPerSec = 32_000 // 16kHz 16-bit mono
-            // Keep each sync Flash chunk <= 8 minutes (~15.3 MB raw -> ~20 MB Base64) for fast & reliable return
-            val maxChunkBytes = 8 * 60 * bytesPerSec
+            // Keep each Base64 WAV chunk <= 5 minutes (~9.6 MB raw -> ~12.8 MB Base64) safely under API gateway limits
+            val maxChunkBytes = 5 * 60 * bytesPerSec
             val totalChunks = ((pcmData.size + maxChunkBytes - 1) / maxChunkBytes).coerceAtLeast(1)
 
             val allSegments = mutableListOf<BatchTranscriptSegment>()
@@ -624,7 +636,7 @@ object VolcengineFlashBatchTranscriber {
         }
     }
 
-    internal fun transcribeWavBytes(
+    internal suspend fun transcribeWavBytes(
         config: AsrProviderConfig,
         wavBytes: ByteArray,
         baseOffsetMs: Long,
@@ -632,6 +644,16 @@ object VolcengineFlashBatchTranscriber {
         client: OkHttpClient,
         json: Json
     ): List<BatchTranscriptSegment> {
+        val url = config.endpointUrl.trim().ifBlank {
+            "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit"
+        }
+        val isSyncFlash = url.contains("/recognize/flash", ignoreCase = true)
+        val defaultResId = if (isSyncFlash) {
+            VolcengineAsrProtocol.DEFAULT_FLASH_RESOURCE_ID
+        } else {
+            VolcengineAsrProtocol.DEFAULT_FILE_RESOURCE_ID
+        }
+
         val b64 = Base64.getEncoder().encodeToString(wavBytes)
         val lang = config.language.trim()
         val useExplicitLang = lang.isNotEmpty() && !lang.equals("auto", ignoreCase = true)
@@ -658,9 +680,7 @@ object VolcengineFlashBatchTranscriber {
             }
         }.toString()
 
-        val url = config.endpointUrl.trim().ifBlank {
-            "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
-        }
+        val requestId = UUID.randomUUID().toString()
         val reqBuilder = Request.Builder()
             .url(url)
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -668,42 +688,88 @@ object VolcengineFlashBatchTranscriber {
         VolcengineAsrProtocol.applyAuthHeaders(
             builder = reqBuilder,
             config = config,
-            connectId = UUID.randomUUID().toString(),
-            defaultResourceId = VolcengineAsrProtocol.DEFAULT_FLASH_RESOURCE_ID,
+            connectId = requestId,
+            defaultResourceId = defaultResId,
             isHttpFlash = true
         )
 
+        var submitLogId: String? = null
+        var finalBody = ""
         client.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             val statusCode = resp.header("X-Api-Status-Code").orEmpty()
             val apiMsg = resp.header("X-Api-Message").orEmpty()
+            submitLogId = resp.header("X-Tt-Logid")
             if (!resp.isSuccessful) {
                 throw IllegalStateException("火山引擎 HTTP ${resp.code}: ${apiMsg.ifBlank { body.take(200) }}")
             }
-            // 20000003 = silence / empty audio, return empty cleanly
             if (statusCode == "20000003") return emptyList()
             if (statusCode.isNotBlank() && statusCode != "20000000") {
                 throw IllegalStateException("火山引擎 [$statusCode]: ${apiMsg.ifBlank { body.take(200) }}")
             }
+            finalBody = body
+        }
 
-            val root = json.parseToJsonElement(body).jsonObject
-            val (fullText, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(root, speakerPrefix)
-            if (utterances.isNotEmpty()) {
-                return utterances.map { u ->
-                    BatchTranscriptSegment(
-                        startMs = baseOffsetMs + u.startMs,
-                        endMs = baseOffsetMs + u.endMs,
-                        text = u.text,
-                        speakerLabel = u.speakerLabel
-                    )
+        // If async AUC 2.0 (/submit), poll /query until status == 20000000
+        if (!isSyncFlash) {
+            val queryUrl = VolcengineAsrProtocol.deriveQueryUrl(url)
+            var done = false
+            for (attempt in 0 until 160) {
+                delay(if (attempt == 0) 900L else 1500L)
+                val qBuilder = Request.Builder()
+                    .url(queryUrl)
+                    .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                VolcengineAsrProtocol.applyAuthHeaders(
+                    builder = qBuilder,
+                    config = config,
+                    connectId = requestId,
+                    defaultResourceId = defaultResId,
+                    isHttpFlash = true
+                )
+                submitLogId?.takeIf { it.isNotBlank() }?.let { qBuilder.addHeader("X-Tt-Logid", it) }
+
+                client.newCall(qBuilder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val statusCode = resp.header("X-Api-Status-Code").orEmpty()
+                    val apiMsg = resp.header("X-Api-Message").orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("火山引擎查询失败 HTTP ${resp.code}: ${apiMsg.ifBlank { body.take(200) }}")
+                    }
+                    when (statusCode) {
+                        "20000001", "20000002" -> Unit // processing or queued -> continue polling
+                        "20000003" -> return emptyList() // silence
+                        "20000000", "" -> {
+                            finalBody = body
+                            done = true
+                        }
+                        else -> throw IllegalStateException("火山引擎 [$statusCode]: ${apiMsg.ifBlank { body.take(200) }}")
+                    }
                 }
+                if (done) break
             }
-            return if (fullText.isNotEmpty()) {
-                val estMs = ((wavBytes.size - 44).coerceAtLeast(0).toLong() * 1000L) / 32_000L
-                listOf(BatchTranscriptSegment(baseOffsetMs, baseOffsetMs + estMs, fullText))
-            } else {
-                emptyList()
+            if (!done) {
+                throw IllegalStateException("火山引擎录音文件识别超时，请稍后重试")
             }
+        }
+
+        if (finalBody.isBlank()) return emptyList()
+        val root = json.parseToJsonElement(finalBody).jsonObject
+        val (fullText, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(root, speakerPrefix)
+        if (utterances.isNotEmpty()) {
+            return utterances.map { u ->
+                BatchTranscriptSegment(
+                    startMs = baseOffsetMs + u.startMs,
+                    endMs = baseOffsetMs + u.endMs,
+                    text = u.text,
+                    speakerLabel = u.speakerLabel
+                )
+            }
+        }
+        return if (fullText.isNotEmpty()) {
+            val estMs = ((wavBytes.size - 44).coerceAtLeast(0).toLong() * 1000L) / 32_000L
+            listOf(BatchTranscriptSegment(baseOffsetMs, baseOffsetMs + estMs, fullText))
+        } else {
+            emptyList()
         }
     }
 }

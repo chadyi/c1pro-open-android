@@ -25,31 +25,56 @@ class SettingsRepository(private val context: Context) {
     }
 
     private fun migrateIfNeeded(settings: AppSettings): AppSettings {
-        if (settings.schemaVersion >= 2) return settings
-        val existingAsrIds = settings.asrProviders.map { it.id }.toSet()
-        val newVolcAsr = DefaultPresets.asrProviders().filter {
-            it.id in setOf("volcengine_bigmodel_streaming", "volcengine_flash_batch") && it.id !in existingAsrIds
-        }
-        val existingLlmIds = settings.llmProviders.map { it.id }.toSet()
-        val newVolcLlm = DefaultPresets.llmProviders().filter {
-            it.id == "volcengine_ark" && it.id !in existingLlmIds
-        }
-        val mergedAsr = if (newVolcAsr.isNotEmpty()) {
-            // Insert right after local_sherpa_offline for easy visibility
-            val firstIdx = settings.asrProviders.indexOfFirst { it.id == "local_sherpa_offline" }
-            if (firstIdx >= 0) {
-                settings.asrProviders.take(firstIdx + 1) + newVolcAsr + settings.asrProviders.drop(firstIdx + 1)
-            } else {
-                newVolcAsr + settings.asrProviders
+        if (settings.schemaVersion >= 3) return settings
+        var cur = settings
+
+        if (cur.schemaVersion < 2) {
+            val existingAsrIds = cur.asrProviders.map { it.id }.toSet()
+            val newVolcAsr = DefaultPresets.asrProviders().filter {
+                it.id in setOf("volcengine_bigmodel_streaming", "volcengine_flash_batch") && it.id !in existingAsrIds
             }
-        } else {
-            settings.asrProviders
+            val existingLlmIds = cur.llmProviders.map { it.id }.toSet()
+            val newVolcLlm = DefaultPresets.llmProviders().filter {
+                it.id == "volcengine_ark" && it.id !in existingLlmIds
+            }
+            val mergedAsr = if (newVolcAsr.isNotEmpty()) {
+                val firstIdx = cur.asrProviders.indexOfFirst { it.id == "local_sherpa_offline" }
+                if (firstIdx >= 0) {
+                    cur.asrProviders.take(firstIdx + 1) + newVolcAsr + cur.asrProviders.drop(firstIdx + 1)
+                } else {
+                    newVolcAsr + cur.asrProviders
+                }
+            } else {
+                cur.asrProviders
+            }
+            cur = cur.copy(
+                schemaVersion = 2,
+                asrProviders = mergedAsr,
+                llmProviders = cur.llmProviders + newVolcLlm
+            )
         }
-        return settings.copy(
-            schemaVersion = 2,
-            asrProviders = mergedAsr,
-            llmProviders = settings.llmProviders + newVolcLlm
-        )
+
+        if (cur.schemaVersion < 3) {
+            // Upgrade v0.5.0 Volcengine 1.0 preset defaults cleanly to 2.0 (preserving user keys/appId)
+            val upgradedAsr = cur.asrProviders.map { asr ->
+                when {
+                    asr.id == "volcengine_bigmodel_streaming" && asr.model == "volc.bigasr.sauc.duration" -> asr.copy(
+                        name = "火山引擎 · 流式语音识别 2.0 (Seed-ASR 2.0)",
+                        model = "volc.seedasr.sauc.duration"
+                    )
+
+                    asr.id == "volcengine_flash_batch" && asr.model == "volc.bigasr.auc_turbo" -> asr.copy(
+                        name = "火山引擎 · 录音文件识别 2.0 (Seed-ASR 2.0 + 说话人)",
+                        endpointUrl = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+                        model = "volc.seedasr.auc"
+                    )
+
+                    else -> asr
+                }
+            }
+            cur = cur.copy(schemaVersion = 3, asrProviders = upgradedAsr)
+        }
+        return cur
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
