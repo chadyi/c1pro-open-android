@@ -25,7 +25,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     private fun migrateIfNeeded(settings: AppSettings): AppSettings {
-        if (settings.schemaVersion >= 3) return settings
+        if (settings.schemaVersion >= 4) return settings
         var cur = settings
 
         if (cur.schemaVersion < 2) {
@@ -73,6 +73,24 @@ class SettingsRepository(private val context: Context) {
                 }
             }
             cur = cur.copy(schemaVersion = 3, asrProviders = upgradedAsr)
+        }
+
+        if (cur.schemaVersion < 4) {
+            val existingTplIds = cur.promptTemplates.map { it.id }.toSet()
+            val allDayTpl = DefaultPresets.promptTemplates().firstOrNull {
+                it.id == "all_day_lifelog" && it.id !in existingTplIds
+            }
+            val mergedTemplates = if (allDayTpl != null) {
+                val meetingIdx = cur.promptTemplates.indexOfFirst { it.id == "meeting_highlight_focus" }
+                if (meetingIdx >= 0) {
+                    cur.promptTemplates.take(meetingIdx + 1) + allDayTpl + cur.promptTemplates.drop(meetingIdx + 1)
+                } else {
+                    listOf(allDayTpl) + cur.promptTemplates
+                }
+            } else {
+                cur.promptTemplates
+            }
+            cur = cur.copy(schemaVersion = 4, promptTemplates = mergedTemplates)
         }
         return cur
     }

@@ -108,4 +108,31 @@ class OpusAndPromptTest {
         assertEquals(original.promptTemplates.size, decoded.promptTemplates.size)
         assertEquals(original.hardwareSettings.bindToken, decoded.hardwareSettings.bindToken)
     }
+
+    @Test
+    fun allDayLifelogTemplate_existsAndFormatsMultiHourTimestamps() {
+        val settings = AppSettings()
+        val tpl = settings.promptTemplates.firstOrNull { it.id == "all_day_lifelog" }
+        assertTrue("Built-in all_day_lifelog template should exist", tpl != null)
+
+        val recording = RecordingEntity(
+            id = 2L,
+            title = "全天记录",
+            sourceType = "C1PRO_BLE",
+            wavFilePath = "/tmp/day.wav",
+            createdAtMs = 1715384075000L,
+            durationMs = 9 * 3600 * 1000L + 15 * 60 * 1000L
+        )
+        val segments = listOf(
+            TranscriptSegmentEntity(2L, 2L, 3 * 3600 * 1000L + 120_000L, 3 * 3600 * 1000L + 140_000L, "下午三点前把方案发给王总", true, "我")
+        )
+        val highlights = listOf(
+            HighlightEntity(2L, 2L, 3 * 3600 * 1000L + 125_000L, "待办事项", "发方案", "VOLUME_KEY")
+        )
+        val prompt = HighlightPromptBuilder.buildUserPrompt(recording, segments, highlights, tpl!!, settings)
+        assertTrue(prompt.contains("09:15:00"))
+        assertTrue(prompt.contains("[03:02:05]"))
+        assertTrue(prompt.contains("全天事件时间线"))
+        assertTrue(prompt.contains("我需要执行 / 答应别人的事"))
+    }
 }

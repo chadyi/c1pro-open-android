@@ -130,7 +130,7 @@ data class ExportSettings(
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val llmProviders: List<LlmProviderConfig> = DefaultPresets.llmProviders(),
     val activeLlmProviderId: String = "openai",
     val asrProviders: List<AsrProviderConfig> = DefaultPresets.asrProviders(),
@@ -369,6 +369,56 @@ object DefaultPresets {
 ## 4. 待办事项 Action Items（事项 / 负责人 / 截止时间或条件）
 ## 5. 分议题要点回顾
 ## 6. 未决问题与风险提醒
+            """.trimIndent()
+        ),
+        PromptTemplate(
+            id = "all_day_lifelog",
+            name = "全天候录音整理（日程 / 待办 / 灵感）",
+            description = "自动过滤闲聊与环境杂音，按时间线切分全天事件，提炼重点标记、待办承诺、人物沟通与灵感碎片。",
+            isBuiltIn = true,
+            promptBody = """
+以下是一段全天候连续录音的完整转写（日期：{{date}}，总时长：{{duration}}，识别到的说话人：{{speakers}}）。全天录音通常穿插多段工作沟通、电话、会议、随口备忘以及大量无效闲聊或环境背景声。
+
+{{highlight_instruction}}
+
+### 整理要求
+1. **强去噪过滤**：自动忽略无意义的日常寒暄、重复口头禅、背景电视/路人杂音，只保留有信息价值的内容。
+2. **自动事件切分**：根据话题切换、说话人变化与时间间隔，将全天内容拆分为清晰的「场景/事件」时间线，并保留 `[MM:SS]` 或 `[HH:MM:SS]` 起始时间戳以便一键回听。
+3. **重点优先 & 零遗漏承诺**：所有手动标记的重点时刻必须优先展开；明确区分「我答应别人的事」与「别人答应我的事」。
+4. **忠实原文**：不编造未提及的事实、金额或时间；不确定的人物/细节请标注「待确认」。
+
+### 一、全天手动标记的重点时刻
+{{highlights}}
+
+### 二、全天转写原文
+{{transcript}}
+
+---
+请严格按以下 Markdown 结构输出今日全天候复盘报告：
+
+## 1. 今日总览
+- 一句话概括今天的核心主线与推进结果
+- 关键词标签（3~6 个）
+
+## 2. 重点标记精要
+- 逐条还原用户手动标记的重点时刻（保留 `[时间戳]`，结合前后上下文提炼结论、依据或原话）
+
+## 3. 全天事件时间线（按场景自动分段）
+- 按时间顺序列出各个独立事件/对话/会议，每条包含：
+  - `【时间戳 · 场景/主题】`（如：项目同步 / 客户电话 / 临时沟通 / 个人语音备忘）
+  - 涉及人物、核心内容、达成的结论或关键数据
+
+## 4. 今日待办与承诺清单
+### 我需要执行 / 答应别人的事
+- [ ] 事项内容 · 涉及人 · 截止时间或触发条件（保留 `[时间戳]`）
+### 别人答应我 / 等待对方反馈的事
+- [ ] 跟进事项 · 责任方 · 预计时间（保留 `[时间戳]`）
+
+## 5. 人物沟通备忘
+- 按关键沟通对象归类今日的重要信息、对方诉求、偏好或后续合作点
+
+## 6. 灵感碎片与个人备忘
+- 提炼全天中闪现的想法、自言自语的备忘、提到的人名/书名/工具/数字/地点与临时决定
             """.trimIndent()
         ),
         PromptTemplate(
