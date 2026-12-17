@@ -144,7 +144,7 @@ fun RecordingsScreen(
             ) {
                 Text(
                     text = if (recordings.isEmpty()) {
-                        "暂无录音记录。开始实时录音，或在「设备」页导入 C1 Pro 录音文件。"
+                        "暂无录音记录。开始实时录音，或在「设备」页连接硬件/导入音频。"
                     } else {
                         "未找到匹配的录音"
                     },
@@ -241,7 +241,8 @@ private fun RecordingRow(
                     color = AppColors.TextSecondary
                 )
                 val sourceTag = when (item.sourceType) {
-                    "C1PRO_BLE" -> "C1 Pro"
+                    "C1PRO_BLE" -> "BLE 笔"
+                    "EXT_MIC" -> "外置麦"
                     "C1PRO_USB" -> "USB"
                     "C1PRO_WIFI" -> "Wi-Fi"
                     else -> "手机麦"

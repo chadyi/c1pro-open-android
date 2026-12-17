@@ -5,11 +5,14 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.chadyi.c1pro.audio.AudioChannelMode
 import com.chadyi.c1pro.audio.AudioPreprocessConfig
+import com.chadyi.c1pro.audio.AudioTranscoder
 import com.chadyi.c1pro.audio.WavFileWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 data class ImportedUsbAudio(
     val title: String,
@@ -20,10 +23,17 @@ data class ImportedUsbAudio(
 )
 
 /**
- * Imports recordings directly from C1 Pro USB Mass Storage (via USB-C OTG & Android SAF)
- * or any local .WAV / .AVO audio file selected by the user.
+ * Universal USB Mass Storage & multi-format audio importer.
+ * Supports Sogou C1 Pro (.AVO / .WAV) as well as any generic USB recorder brand
+ * (Sony, Olympus, iFlytek, Aigo, Philips, etc.) outputting .WAV, .MP3, .M4A, .AAC, .OPUS, .OGG, .FLAC, .AMR, .3GP.
  */
 class UsbImportManager(private val context: Context) {
+
+    companion object {
+        val SUPPORTED_EXTENSIONS = setOf(
+            "wav", "avo", "mp3", "m4a", "aac", "ogg", "opus", "flac", "amr", "3gp"
+        )
+    }
 
     suspend fun importSingleUri(
         uri: Uri,
@@ -57,6 +67,7 @@ class UsbImportManager(private val context: Context) {
         for ((_, group) in grouped) {
             val chosen = group.firstOrNull { (it.name ?: "").endsWith(".wav", ignoreCase = true) }
                 ?: group.firstOrNull { (it.name ?: "").endsWith(".avo", ignoreCase = true) }
+                ?: group.firstOrNull()
                 ?: continue
             val imported = importDocumentFile(
                 uri = chosen.uri,
@@ -77,8 +88,8 @@ class UsbImportManager(private val context: Context) {
             if (child.isDirectory) {
                 collectAudioFiles(child, out, maxDepth - 1)
             } else {
-                val lower = (child.name ?: "").lowercase()
-                if (lower.endsWith(".wav") || lower.endsWith(".avo")) {
+                val ext = (child.name ?: "").substringAfterLast('.', "").lowercase()
+                if (ext in SUPPORTED_EXTENSIONS) {
                     out.add(child)
                 }
             }
@@ -101,8 +112,10 @@ class UsbImportManager(private val context: Context) {
             fileName.substringBeforeLast('.')
         }
 
-        val input = context.contentResolver.openInputStream(uri) ?: return null
-        return if (fileName.endsWith(".avo", ignoreCase = true)) {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+
+        if (ext == "avo") {
+            val input = context.contentResolver.openInputStream(uri) ?: return null
             val avoFile = File(targetDir, "usb_${stamp}.avo")
             input.use { src ->
                 FileOutputStream(avoFile).use { dst -> src.copyTo(dst) }
@@ -114,28 +127,84 @@ class UsbImportManager(private val context: Context) {
                 channelMode = channelMode,
                 preprocessConfig = preprocessConfig
             )
-            ImportedUsbAudio(
+            return ImportedUsbAudio(
                 title = baseTitle,
                 wavFile = wavFile,
                 avoFile = avoFile,
                 durationMs = durationMs,
                 originalName = fileName
             )
-        } else {
-            val wavFile = File(targetDir, "usb_${stamp}.wav")
+        }
+
+        val wavFile = File(targetDir, "usb_${stamp}.wav")
+
+        // If it's already a standard 16kHz mono PCM16 WAV (e.g. C1 Pro USB WAV), fast-copy directly;
+        // otherwise transcode any WAV (44.1/48kHz stereo) or MP3/M4A/AAC/OGG/OPUS/FLAC via MediaCodec.
+        if (ext == "wav") {
+            val copied = copyAndInspectStandard16kMonoWav(uri, wavFile)
+            if (copied != null) {
+                return ImportedUsbAudio(
+                    title = baseTitle,
+                    wavFile = wavFile,
+                    avoFile = null,
+                    durationMs = copied,
+                    originalName = fileName
+                )
+            }
+        }
+
+        val transcodedDurationMs = AudioTranscoder.transcodeUriToMono16kWav(
+            context = context,
+            sourceUri = uri,
+            targetWavFile = wavFile,
+            preprocessConfig = preprocessConfig
+        )
+        if (transcodedDurationMs > 0L && wavFile.exists() && wavFile.length() > 44L) {
+            return ImportedUsbAudio(
+                title = baseTitle,
+                wavFile = wavFile,
+                avoFile = null,
+                durationMs = transcodedDurationMs,
+                originalName = fileName
+            )
+        }
+
+        // Fallback raw copy for non-standard WAV files if MediaCodec refused container
+        if (ext == "wav") {
+            val input = context.contentResolver.openInputStream(uri) ?: return null
             input.use { src ->
                 FileOutputStream(wavFile).use { dst -> src.copyTo(dst) }
             }
             val audioDataBytes = (wavFile.length() - 44L).coerceAtLeast(0L)
-            // C1 Pro WAV is 16kHz 16-bit mono = 32,000 bytes/sec
-            val durationMs = (audioDataBytes * 1000L) / 32_000L
-            ImportedUsbAudio(
+            return ImportedUsbAudio(
                 title = baseTitle,
                 wavFile = wavFile,
                 avoFile = null,
-                durationMs = durationMs,
+                durationMs = (audioDataBytes * 1000L) / 32_000L,
                 originalName = fileName
             )
         }
+        return null
+    }
+
+    private fun copyAndInspectStandard16kMonoWav(uri: Uri, targetWav: File): Long? {
+        val header = ByteArray(44)
+        val hdrRead = context.contentResolver.openInputStream(uri)?.use { it.read(header) } ?: return null
+        if (hdrRead < 44) return null
+        if (String(header, 0, 4) != "RIFF" || String(header, 8, 4) != "WAVE") return null
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val audioFormat = bb.getShort(20).toInt() and 0xFFFF
+        val channels = bb.getShort(22).toInt() and 0xFFFF
+        val sampleRate = bb.getInt(24)
+        val bitsPerSample = bb.getShort(34).toInt() and 0xFFFF
+        if (audioFormat != 1 || channels != 1 || sampleRate != 16000 || bitsPerSample != 16) {
+            return null // Let AudioTranscoder resample/downmix cleanly
+        }
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        input.use { src ->
+            FileOutputStream(targetWav).use { dst -> src.copyTo(dst) }
+        }
+        val dataBytes = (targetWav.length() - 44L).coerceAtLeast(0L)
+        return (dataBytes * 1000L) / 32_000L
     }
 }

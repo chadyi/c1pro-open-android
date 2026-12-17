@@ -25,9 +25,11 @@ import com.chadyi.c1pro.data.settings.PromptTemplate
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
 import com.chadyi.c1pro.hardware.c1pro.DownloadProgress
 import com.chadyi.c1pro.hardware.c1pro.PenTelemetry
+import com.chadyi.c1pro.hardware.c1pro.PenWifiLinkState
 import com.chadyi.c1pro.hardware.c1pro.PhoneMicAudioSource
 import com.chadyi.c1pro.hardware.c1pro.ScannedPenDevice
 import com.chadyi.c1pro.hardware.c1pro.WifiTransferState
+import com.chadyi.c1pro.hardware.core.AudioInputDeviceUi
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import com.chadyi.c1pro.localmodel.ModelCatalog
 import com.chadyi.c1pro.localmodel.ModelInstallStatus
@@ -40,6 +42,7 @@ import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +76,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = app.settingsRepository
     private val bleManager = app.bleManager
     private val wifiServer = app.wifiServer
+    private val wifiConnector = app.wifiConnector
+    private val externalAudioManager = app.externalAudioManager
     private val usbImportManager = app.usbImportManager
     private val llmClient = app.llmClient
     private val localModelManager = app.localModelManager
@@ -87,10 +92,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val modelStatuses: StateFlow<Map<String, ModelInstallStatus>> = localModelManager.statuses
 
     val liveState: StateFlow<LiveRecordingUiState> = coordinator.state
+    val openRecordScreenEvents: SharedFlow<Unit> = coordinator.openRecordScreenEvents
     val penTelemetry: StateFlow<PenTelemetry> = bleManager.telemetry
     val scannedDevices: StateFlow<List<ScannedPenDevice>> = bleManager.scannedDevices
     val downloadProgress: StateFlow<DownloadProgress?> = bleManager.downloadProgress
     val wifiState: StateFlow<WifiTransferState> = wifiServer.state
+    val wifiLinkState: StateFlow<PenWifiLinkState> = wifiConnector.state
+    val externalAudioInputs: StateFlow<List<AudioInputDeviceUi>> = externalAudioManager.inputs
     val playbackState: StateFlow<PlaybackState> = audioPlayer.state
 
     val recordings: StateFlow<List<RecordingListItem>> = db.recordingDao().observeRecordingList()
@@ -118,6 +126,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val enrollCountdownSec: StateFlow<Int> = _enrollCountdownSec.asStateFlow()
 
     private var summaryJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            bleManager.penEvents.collect { pkt ->
+                if (pkt is C1ProProtocol.BlePacket.WifiOpenIndication) {
+                    when (pkt.status) {
+                        0 -> {
+                            showToast("检测到录音笔已开启 Wi-Fi 热点（蓝灯闪烁）")
+                            if (settings.value.hardwareSettings.autoConnectPenWifiOnInd) {
+                                connectPenWifiDirect(hiddenOrFuzzyMode = false)
+                            }
+                        }
+                        11 -> showToast("录音过程中无法开启 Wi-Fi 快传，请先停止录音")
+                        12 -> showToast("U盘模式中无法开启 Wi-Fi 快传，请先拔掉数据线")
+                    }
+                }
+            }
+        }
+    }
 
     fun consumeToast() {
         _toastMessage.value = null
@@ -706,9 +733,94 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleWifiFastTransferServer() {
         if (wifiState.value.isServerRunning) {
             wifiServer.stopServer()
+            wifiConnector.disconnectPenWifi()
         } else {
-            wifiServer.startServer()
+            wifiServer.startServer(settings.value.hardwareSettings.bindToken)
         }
+    }
+
+    fun resolveKnownPenSsn(): String {
+        return penTelemetry.value.ssn.ifBlank { settings.value.hardwareSettings.lastKnownSsn }
+    }
+
+    fun connectPenWifiDirect(hiddenOrFuzzyMode: Boolean = false) {
+        val ssn = resolveKnownPenSsn()
+        wifiServer.startServer(settings.value.hardwareSettings.bindToken)
+        wifiConnector.connectDirectToPenWifi(
+            ssn = ssn,
+            hiddenOrFuzzyMode = hiddenOrFuzzyMode,
+            onNetworkBound = {
+                showToast("已直连笔端 Wi-Fi 热点，等待录音笔握手...")
+            }
+        )
+    }
+
+    fun disconnectPenWifi() {
+        wifiConnector.disconnectPenWifi()
+    }
+
+    fun buildOpenSystemWifiIntent(): Intent = wifiConnector.buildOpenSystemWifiIntent()
+
+    fun requestWifiFileList() {
+        wifiServer.requestWifiFileList()
+    }
+
+    fun downloadPenSessionOverWifi(session: C1ProProtocol.PenRecordingSession) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.recordingDao().getByPenSessionId(session.sessionId)
+            if (existing != null) {
+                showToast("该录音已在本地库中：${existing.title}")
+                return@launch
+            }
+            val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+            val avoFile = File(dir, "wifi_${session.sessionId}.avo")
+            val wavFile = File(dir, "wifi_${session.sessionId}.wav")
+
+            val ok = wifiServer.downloadSessionOverWifi(session, avoFile)
+            if (!ok || !avoFile.exists() || avoFile.length() == 0L) {
+                showToast("Wi-Fi 下载失败，请检查热点连接状态")
+                return@launch
+            }
+
+            val pre = settings.value.audioPreprocessSettings
+            val durationMs = WavFileWriter.convertAvoToWav(
+                avoFile = avoFile,
+                wavFile = wavFile,
+                channelMode = settings.value.hardwareSettings.channelMode,
+                preprocessConfig = AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    fixedGainDb = pre.fixedGainDb,
+                    maxAgcGainDb = pre.maxAgcGainDb
+                )
+            )
+            val createdMs = session.sessionId.toLong() * 1000L
+            val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(createdMs))
+            db.recordingDao().insert(
+                RecordingEntity(
+                    penSessionId = session.sessionId,
+                    title = "Wi-Fi 快传 $dateLabel",
+                    sourceType = "C1PRO_WIFI",
+                    wavFilePath = wavFile.absolutePath,
+                    avoFilePath = avoFile.absolutePath,
+                    createdAtMs = createdMs,
+                    durationMs = durationMs,
+                    status = "DONE"
+                )
+            )
+            showToast("Wi-Fi 极速拉取并解码完成（$dateLabel）")
+        }
+    }
+
+    fun refreshExternalAudioInputs() {
+        externalAudioManager.refreshDevices()
+    }
+
+    fun selectExternalInputDevice(deviceId: Int) {
+        updateAppSettings {
+            it.copy(hardwareSettings = it.hardwareSettings.copy(selectedExternalInputId = deviceId))
+        }
+        selectLiveSource(LiveAudioSource.EXTERNAL_MIC)
     }
 
     fun importFromUsbFolder(treeUri: Uri) {
@@ -740,7 +852,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            showToast(if (imported.isEmpty()) "未在该目录找到 .WAV 或 .AVO 录音文件" else "成功导入 ${imported.size} 条录音")
+            showToast(if (imported.isEmpty()) "未在该目录找到支持的音频文件 (WAV/AVO/MP3/M4A/OPUS/FLAC)" else "成功导入 ${imported.size} 条录音")
         }
     }
 

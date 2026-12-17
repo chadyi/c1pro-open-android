@@ -5,8 +5,10 @@ import com.chadyi.c1pro.audio.AudioPlayerManager
 import com.chadyi.c1pro.data.db.AppDatabase
 import com.chadyi.c1pro.data.settings.SettingsRepository
 import com.chadyi.c1pro.hardware.c1pro.C1ProBleManager
+import com.chadyi.c1pro.hardware.c1pro.C1ProWifiConnector
 import com.chadyi.c1pro.hardware.c1pro.C1ProWifiServer
 import com.chadyi.c1pro.hardware.c1pro.UsbImportManager
+import com.chadyi.c1pro.hardware.core.ExternalAudioInputManager
 import com.chadyi.c1pro.llm.LlmClient
 import com.chadyi.c1pro.localmodel.LocalModelManager
 import com.chadyi.c1pro.localmodel.LocalOfflineAsrEngine
@@ -21,6 +23,10 @@ class C1ProApplication : Application() {
     lateinit var bleManager: C1ProBleManager
         private set
     lateinit var wifiServer: C1ProWifiServer
+        private set
+    lateinit var wifiConnector: C1ProWifiConnector
+        private set
+    lateinit var externalAudioManager: ExternalAudioInputManager
         private set
     lateinit var usbImportManager: UsbImportManager
         private set
@@ -43,6 +49,8 @@ class C1ProApplication : Application() {
         settingsRepository = SettingsRepository(this)
         bleManager = C1ProBleManager(this)
         wifiServer = C1ProWifiServer()
+        wifiConnector = C1ProWifiConnector(this)
+        externalAudioManager = ExternalAudioInputManager(this)
         usbImportManager = UsbImportManager(this)
         audioPlayer = AudioPlayerManager()
         llmClient = LlmClient()
@@ -54,6 +62,7 @@ class C1ProApplication : Application() {
             db = database,
             settingsRepository = settingsRepository,
             bleManager = bleManager,
+            externalAudioManager = externalAudioManager,
             localOfflineAsrEngine = localOfflineAsrEngine,
             localVoiceprintEngine = localVoiceprintEngine
         )

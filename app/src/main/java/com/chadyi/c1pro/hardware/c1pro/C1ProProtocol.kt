@@ -373,8 +373,55 @@ object C1ProProtocol {
         }
     }
 
-    // ---- Wi-Fi Fast Transfer Binary WebSocket Frame Helpers ----
+    // ---- Wi-Fi Fast Transfer Hotspot Credentials & WebSocket Framing ----
+    // Verified from Sogou WifiControlManager.kt + DeviceFactory.kt + C1ProConfig.kt:
+    //   SSID = "<ModelPrefix>-<last 4 chars of 16-char SN>" (e.g. "搜狗AI录音笔C1 Pro-7101")
+    //   WPA2 Passphrase = last 8 chars of 16-char SN (ssn.substring(8))
     // Header (8 bytes): [totalLen: 3B LE][version=1: 1B][type: 2B LE][jsonLen: 2B LE][jsonBytes][binaryPayload]
+
+    const val WIFI_TYPE_HANDSHAKE = 1
+    const val WIFI_TYPE_SAYHELLO = 2
+    const val WIFI_TYPE_POWER = 3
+    const val WIFI_TYPE_CLOSE = 4
+    const val WIFI_TYPE_RECORD_TIP = 5
+    const val WIFI_TYPE_FILE_LIST = 11
+    const val WIFI_TYPE_FILE_DOWN = 12
+    const val WIFI_TYPE_FILE_CONTENT = 13
+    const val WIFI_TYPE_FILE_DELETE = 14
+    const val WIFI_TYPE_STOP_DOWN = 15
+
+    data class WifiHotspotCredentials(
+        val ssn: String,
+        val ssid: String,
+        val password: String,
+        val suffix4: String
+    )
+
+    fun deriveWifiCredentials(ssn: String): WifiHotspotCredentials? {
+        val clean = ssn.trim()
+        if (clean.length < 12) return null
+        val prefix = when {
+            clean.startsWith("521") -> "搜狗AI录音笔C1 Pro"
+            clean.startsWith("524") -> "搜狗AI录音笔C1 Max"
+            clean.startsWith("525") -> "搜狗AI录音笔C2"
+            clean.startsWith("506") || clean.startsWith("520") -> "搜狗AI录音笔C1"
+            else -> "搜狗AI录音笔C1 Pro"
+        }
+        val suffix4 = if (clean.length >= 16) clean.substring(12, 16) else clean.takeLast(4)
+        val password = if (clean.length >= 16) clean.substring(8, 16) else clean.takeLast(8)
+        return WifiHotspotCredentials(
+            ssn = clean,
+            ssid = "$prefix-$suffix4",
+            password = password,
+            suffix4 = suffix4
+        )
+    }
+
+    fun md5Hex(input: String, uppercase: Boolean = false): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(StandardCharsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return if (uppercase) hex.uppercase() else hex
+    }
 
     data class WifiFrame(
         val version: Int,
@@ -398,6 +445,56 @@ object C1ProProtocol {
         System.arraycopy(jsonBytes, 0, out, 8, jsonBytes.size)
         if (binaryPayload.isNotEmpty()) {
             System.arraycopy(binaryPayload, 0, out, 8 + jsonBytes.size, binaryPayload.size)
+        }
+        return out
+    }
+
+    fun buildWifiHandshakeFrame(
+        token: String,
+        epochSec: Long = System.currentTimeMillis() / 1000L
+    ): ByteArray {
+        val escaped = token.replace("\"", "")
+        return encodeWifiFrame(WIFI_TYPE_HANDSHAKE, """{"stamp":$epochSec,"token":"$escaped"}""")
+    }
+
+    fun buildWifiFileListRequestFrame(
+        uid: Long = 1L,
+        startSec: Long = 0L,
+        single: Int = 0
+    ): ByteArray = encodeWifiFrame(
+        WIFI_TYPE_FILE_LIST,
+        """{"uid":$uid,"start":$startSec,"single":$single}"""
+    )
+
+    fun buildWifiFileDownloadRequestFrame(
+        sessionId: Int,
+        scene: Int = 1,
+        startByte: Int = 0,
+        endByte: Int
+    ): ByteArray = encodeWifiFrame(
+        WIFI_TYPE_FILE_DOWN,
+        """{"session":$sessionId,"scene":$scene,"start":$startByte,"end":$endByte}"""
+    )
+
+    fun buildWifiStopDownloadFrame(sessionId: Int, scene: Int = 1): ByteArray =
+        encodeWifiFrame(WIFI_TYPE_STOP_DOWN, """{"session":$sessionId,"scene":$scene}""")
+
+    fun buildWifiPowerHeartbeatAckFrame(): ByteArray =
+        encodeWifiFrame(WIFI_TYPE_POWER, "")
+
+    fun parseWifiFileListEntries(binaryPayload: ByteArray): List<PenRecordingSession> {
+        if (binaryPayload.size < 10) return emptyList()
+        val buf = ByteBuffer.wrap(binaryPayload).order(ByteOrder.LITTLE_ENDIAN)
+        val out = mutableListOf<PenRecordingSession>()
+        var pos = 0
+        while (pos + 10 <= binaryPayload.size) {
+            val sid = buf.getInt(pos)
+            val size = buf.getInt(pos + 4)
+            val scene = buf.getShort(pos + 8).toInt() and 0xFFFF
+            if (sid != 0) {
+                out.add(PenRecordingSession(sessionId = sid, fileSizeBytes = size, sceneAttr = scene, extraAttr = 0))
+            }
+            pos += 10
         }
         return out
     }

@@ -1,6 +1,7 @@
 package com.chadyi.c1pro
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,7 +59,12 @@ import com.chadyi.c1pro.ui.theme.C1ProTheme
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_OPEN_RECORD_TAB = "extra_open_record_tab"
+    }
+
     private val viewModel: AppViewModel by viewModels()
+    private val openRecordIntentSeq = MutableStateFlow(0L)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -71,14 +78,25 @@ class MainActivity : ComponentActivity() {
         } else {
             perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
-        if (includeOptionalNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            if (includeOptionalNotifications) {
+                perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
             permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_RECORD_TAB, false)) {
+            openRecordIntentSeq.value = System.currentTimeMillis()
         }
     }
 
@@ -102,6 +120,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestRequiredPermissions(includeOptionalNotifications = true)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_RECORD_TAB, false) == true) {
+            openRecordIntentSeq.value = System.currentTimeMillis()
+        }
 
         setContent {
             C1ProTheme {
@@ -109,6 +130,21 @@ class MainActivity : ComponentActivity() {
                 var openDetailId by rememberSaveable { mutableStateOf<Long?>(null) }
                 val snackbarHostState = remember { SnackbarHostState() }
                 val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
+                val intentOpenSeq by openRecordIntentSeq.collectAsStateWithLifecycle()
+
+                LaunchedEffect(intentOpenSeq) {
+                    if (intentOpenSeq > 0L) {
+                        openDetailId = null
+                        selectedTab = 0
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    viewModel.openRecordScreenEvents.collect {
+                        openDetailId = null
+                        selectedTab = 0
+                    }
+                }
 
                 LaunchedEffect(toast) {
                     val msg = toast ?: return@LaunchedEffect

@@ -70,6 +70,8 @@ data class PenTelemetry(
     val recMode: Int = 0,
     val isRecordingOnPen: Boolean = false,
     val activePenSessionId: Int? = null,
+    val penWifiOpenActive: Boolean = false,
+    val penWifiNotice: String = "",
     val statusMessage: String = "未连接录音笔",
     val penSessions: List<C1ProProtocol.PenRecordingSession> = emptyList()
 )
@@ -449,6 +451,22 @@ class C1ProBleManager(private val context: Context) {
                 }
             }
 
+            is C1ProProtocol.BlePacket.WifiOpenIndication -> {
+                val (opened, notice) = when (packet.status) {
+                    0 -> true to "录音笔 Wi-Fi 热点已开启（蓝灯闪烁）"
+                    11 -> false to "录音过程中无法开启 Wi-Fi 快传，请先停止录音"
+                    12 -> false to "U盘模式中无法开启 Wi-Fi 快传，请先拔掉数据线"
+                    else -> false to "录音笔 Wi-Fi 状态上报 (code=${packet.status})"
+                }
+                _telemetry.update {
+                    it.copy(
+                        penWifiOpenActive = opened,
+                        penWifiNotice = notice,
+                        statusMessage = if (opened) notice else it.statusMessage
+                    )
+                }
+            }
+
             is C1ProProtocol.BlePacket.RecordStarted -> {
                 val ok = packet.status == 0 || (!packet.fromPenKey && packet.status == 4)
                 if (ok) {
@@ -603,23 +621,44 @@ class C1ProBleManager(private val context: Context) {
         }
     }
 
+    /**
+     * Attaches to a recording session that was started directly via the C1 Pro's physical Record key
+     * (STICK_RECORD_START_IND, cmd=20) without sending a duplicate APP_RECORD_START_REQ.
+     */
+    suspend fun attachToPenLiveRecording(sessionId: Int): Boolean = bleOpMutex.withLock {
+        if (_telemetry.value.connectionState != BleConnectionState.READY) return@withLock false
+        _telemetry.update { it.copy(isRecordingOnPen = true, activePenSessionId = sessionId) }
+        delay(350)
+        requestLiveAudioStreamLocked(sessionId)
+        return@withLock true
+    }
+
     fun kickLiveAudioStream(sessionId: Int) {
         if (_telemetry.value.connectionState != BleConnectionState.READY) return
         enqueueCommand(C1ProProtocol.buildSyncFileStart(sessionId = sessionId, offsetBytes = 0, lengthBytes = 0))
     }
 
-    suspend fun stopLiveRecording(deleteOnPen: Boolean = false): C1ProProtocol.BlePacket.RecordStopped? {
+    suspend fun stopLiveRecording(
+        deleteOnPen: Boolean = false,
+        initiatedByPen: Boolean = false
+    ): C1ProProtocol.BlePacket.RecordStopped? {
         var sidToPostProcess: Int? = null
         val stopped = bleOpMutex.withLock {
             if (_telemetry.value.connectionState != BleConnectionState.READY) return@withLock null
             sidToPostProcess = _telemetry.value.activePenSessionId
             enqueueCommand(C1ProProtocol.buildSyncFileStop())
-            delay(150)
-            val stopDef = CompletableDeferred<C1ProProtocol.BlePacket.RecordStopped?>()
-            recordStopDeferred = stopDef
-            enqueueCommand(C1ProProtocol.buildRecordStop())
-            val res = withTimeoutOrNull(1800L) { stopDef.await() }
-            recordStopDeferred = null
+            val res = if (initiatedByPen) {
+                delay(120)
+                null
+            } else {
+                delay(150)
+                val stopDef = CompletableDeferred<C1ProProtocol.BlePacket.RecordStopped?>()
+                recordStopDeferred = stopDef
+                enqueueCommand(C1ProProtocol.buildRecordStop())
+                val waited = withTimeoutOrNull(1800L) { stopDef.await() }
+                recordStopDeferred = null
+                waited
+            }
             _telemetry.update { it.copy(isRecordingOnPen = false, activePenSessionId = null) }
             res
         }

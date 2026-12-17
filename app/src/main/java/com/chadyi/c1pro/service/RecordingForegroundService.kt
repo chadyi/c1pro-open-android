@@ -27,29 +27,86 @@ import androidx.media.VolumeProviderCompat
 import com.chadyi.c1pro.C1ProApplication
 import com.chadyi.c1pro.MainActivity
 import com.chadyi.c1pro.R
+import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
 
 /**
- * Keeps BLE Opus streaming & live ASR alive in background / screen-off.
- * Bulletproof volume-key blind highlight capture using three complementary hooks:
- * 1. Silent looping AudioTrack + active MediaSessionCompat + VolumeProviderCompat (official Android screen-off hook).
- * 2. Dynamic VOLUME_CHANGED_ACTION BroadcastReceiver fallback for OEM ROMs (MIUI/HyperOS/ColorOS/EMUI)
- *    with automatic volume restoration so pressing Volume Up/Down marks a highlight cleanly.
- * 3. Foreground Activity.dispatchKeyEvent in MainActivity when app is visible.
+ * Keeps BLE Opus streaming & live ASR alive in background / screen-off, and optionally provides
+ * lightweight BLE standby keep-alive so pressing the physical Record key on the pen can wake
+ * the phone recording pipeline and bring up the Recording UI.
  */
 class RecordingForegroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "c1pro_live_recording"
+        const val CHANNEL_ID_TRIGGER = "c1pro_pen_trigger"
         const val NOTIFICATION_ID = 1096
+        const val TRIGGER_NOTIFICATION_ID = 1097
+
         const val ACTION_START = "com.chadyi.c1pro.action.START_RECORDING_SVC"
         const val ACTION_STOP = "com.chadyi.c1pro.action.STOP_RECORDING_SVC"
+        const val ACTION_KEEP_ALIVE_BLE = "com.chadyi.c1pro.action.KEEP_ALIVE_BLE"
+        const val ACTION_STOP_KEEP_ALIVE = "com.chadyi.c1pro.action.STOP_KEEP_ALIVE"
         const val ACTION_MARK_HIGHLIGHT = "com.chadyi.c1pro.action.MARK_HIGHLIGHT"
         const val ACTION_USER_STOP = "com.chadyi.c1pro.action.USER_STOP_RECORDING"
         const val ACTION_UPDATE_COUNT = "com.chadyi.c1pro.action.UPDATE_HIGHLIGHT_COUNT"
+
         const val EXTRA_VOLUME_KEY_ENABLED = "extra_volume_key_enabled"
         const val EXTRA_HIGHLIGHT_COUNT = "extra_highlight_count"
         const val EXTRA_USE_BLE = "extra_use_ble"
+        const val EXTRA_FALLBACK_KEEP_ALIVE = "extra_fallback_keep_alive"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+
+        fun postPenTriggerNotification(context: Context, title: String, content: String) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val ch = NotificationChannel(
+                        CHANNEL_ID_TRIGGER,
+                        "录音笔物理按键触发",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "当录音笔物理按键开始录音时，快速拉起手机端录音界面。"
+                        enableVibration(true)
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_RECORD_TAB, true)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                }
+                val pi = PendingIntent.getActivity(
+                    context,
+                    1097,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_ID_TRIGGER)
+                    .setSmallIcon(R.drawable.ic_launcher_foreground)
+                    .setContentTitle(title)
+                    .setContentText(content)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setFullScreenIntent(pi, true)
+                    .build()
+                nm.notify(TRIGGER_NOTIFICATION_ID, notif)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun cancelPenTriggerNotification(context: Context) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(TRIGGER_NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -59,6 +116,7 @@ class RecordingForegroundService : Service() {
     private var savedMusicVolume: Int = -1
     private var ignoreNextVolumeBroadcastUntilMs: Long = 0L
     private var highlightCount: Int = 0
+    private var isActiveRecordingMode: Boolean = false
 
     private val volumeBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -73,7 +131,6 @@ class RecordingForegroundService : Service() {
                 val app = application as? C1ProApplication
                 if (app?.sessionCoordinator?.state?.value?.isRecording == true) {
                     app.sessionCoordinator.markHighlight(label = "重点", triggerSource = "VOLUME_KEY")
-                    // Restore original volume quietly so user's media volume doesn't drift
                     if (savedMusicVolume >= 0) {
                         ignoreNextVolumeBroadcastUntilMs = System.currentTimeMillis() + 600L
                         try {
@@ -92,37 +149,24 @@ class RecordingForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as? C1ProApplication
         when (intent?.action) {
+            ACTION_KEEP_ALIVE_BLE -> {
+                if (isActiveRecordingMode) return START_STICKY
+                ensureChannel()
+                val notification = buildKeepAliveNotification(
+                    deviceName = app?.bleManager?.telemetry?.value?.deviceName?.ifBlank { "录音硬件" } ?: "录音硬件"
+                )
+                startForegroundCompat(notification, useBle = true, useMic = false)
+                return START_STICKY
+            }
+
             ACTION_START -> {
+                isActiveRecordingMode = true
                 highlightCount = 0
                 val volumeKeyEnabled = intent.getBooleanExtra(EXTRA_VOLUME_KEY_ENABLED, true)
                 val useBle = intent.getBooleanExtra(EXTRA_USE_BLE, true)
                 ensureChannel()
-                val notification = buildNotification(highlightCount)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    val hasBle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                    } else {
-                        true
-                    }
-                    var fgsType = 0
-                    if (useBle && hasBle) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                    if ((!useBle || hasMic) && hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    if (fgsType == 0) {
-                        fgsType = if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                        else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                    }
-                    try {
-                        startForeground(NOTIFICATION_ID, notification, fgsType)
-                    } catch (_: SecurityException) {
-                        try {
-                            startForeground(NOTIFICATION_ID, notification)
-                        } catch (_: Exception) {
-                        }
-                    }
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                val notification = buildRecordingNotification(highlightCount)
+                startForegroundCompat(notification, useBle = useBle, useMic = !useBle)
                 acquireWakeLock()
                 if (volumeKeyEnabled) {
                     setupVolumeKeyHooks()
@@ -134,9 +178,11 @@ class RecordingForegroundService : Service() {
             }
 
             ACTION_UPDATE_COUNT -> {
-                highlightCount = intent.getIntExtra(EXTRA_HIGHLIGHT_COUNT, highlightCount)
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, buildNotification(highlightCount))
+                if (isActiveRecordingMode) {
+                    highlightCount = intent.getIntExtra(EXTRA_HIGHLIGHT_COUNT, highlightCount)
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID, buildRecordingNotification(highlightCount))
+                }
             }
 
             ACTION_USER_STOP -> {
@@ -144,19 +190,71 @@ class RecordingForegroundService : Service() {
             }
 
             ACTION_STOP -> {
+                isActiveRecordingMode = false
                 releaseResources()
+                cancelPenTriggerNotification(this)
+                val keepAlive = intent.getBooleanExtra(EXTRA_FALLBACK_KEEP_ALIVE, false)
+                val penConnected = app?.bleManager?.telemetry?.value?.connectionState == BleConnectionState.READY
+                if (keepAlive && penConnected) {
+                    ensureChannel()
+                    val notif = buildKeepAliveNotification(
+                        deviceName = app?.bleManager?.telemetry?.value?.deviceName?.ifBlank { "录音硬件" } ?: "录音硬件"
+                    )
+                    startForegroundCompat(notif, useBle = true, useMic = false)
+                    return START_STICKY
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+
+            ACTION_STOP_KEEP_ALIVE -> {
+                if (!isActiveRecordingMode) {
+                    releaseResources()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startForegroundCompat(notification: Notification, useBle: Boolean, useMic: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val hasBle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            var fgsType = 0
+            if (useBle && hasBle) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (useMic && hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (fgsType == 0) {
+                fgsType = if (hasBle) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                else if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else 0
+            }
+            try {
+                if (fgsType != 0) {
+                    startForeground(NOTIFICATION_ID, notification, fgsType)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            } catch (_: Exception) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification)
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun setupVolumeKeyHooks() {
         releaseVolumeKeyHooks()
         val app = application as? C1ProApplication ?: return
 
-        // Save current media volume (nudge off 0/max edge by 1 so hardware volume button always emits a delta)
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -166,10 +264,9 @@ class RecordingForegroundService : Service() {
             savedMusicVolume = -1
         }
 
-        // 1. Tiny silent looping AudioTrack so Android actually grants screen-off MediaSession priority
         try {
             val sampleRate = 8000
-            val silentPcm = ByteArray(sampleRate) // 0.5s of pure silence (zeros)
+            val silentPcm = ByteArray(sampleRate)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -195,7 +292,6 @@ class RecordingForegroundService : Service() {
         } catch (_: Exception) {
         }
 
-        // 2. Active MediaSessionCompat with VolumeProviderCompat
         try {
             val session = MediaSessionCompat(this, "C1ProHighlightVolumeKey")
             session.setPlaybackState(
@@ -217,7 +313,6 @@ class RecordingForegroundService : Service() {
         } catch (_: Exception) {
         }
 
-        // 3. Fallback VOLUME_CHANGED_ACTION broadcast receiver for aggressive OEM ROMs
         try {
             val filter = IntentFilter(VOLUME_CHANGED_ACTION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -278,21 +373,39 @@ class RecordingForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "实时录音与流式转写",
+                "实时录音与蓝牙待机",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "保持 C1 Pro 蓝牙音频流与实时转写后台运行，并提供通知栏一键标记重点。"
+                description = "保持录音硬件蓝牙音频流、实时转写及按键监听后台运行。"
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(markedCount: Int): Notification {
+    private fun buildKeepAliveNotification(deviceName: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("$deviceName 蓝牙监听待机中")
+            .setContentText("按机身录音键将自动同步实时转写并拉起录音界面")
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
+    private fun buildRecordingNotification(markedCount: Int): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_OPEN_RECORD_TAB, true)
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val markIntent = PendingIntent.getService(
@@ -316,7 +429,7 @@ class RecordingForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("C1Pro Open 正在录音")
+            .setContentTitle("正在实时录音与转写")
             .setContentText(content)
             .setOngoing(true)
             .setContentIntent(openIntent)

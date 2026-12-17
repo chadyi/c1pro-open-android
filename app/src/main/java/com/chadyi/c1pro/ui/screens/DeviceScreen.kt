@@ -1,5 +1,9 @@
 package com.chadyi.c1pro.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -12,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,12 +24,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.HeadsetMic
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
@@ -36,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,11 +57,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chadyi.c1pro.hardware.c1pro.BleConnectionState
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
+import com.chadyi.c1pro.hardware.c1pro.PenWifiLinkStage
+import com.chadyi.c1pro.hardware.core.DriverSupportLevel
+import com.chadyi.c1pro.hardware.core.ExternalInputCategory
+import com.chadyi.c1pro.hardware.core.HardwareDriverRegistry
 import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import com.chadyi.c1pro.ui.AppViewModel
 import com.chadyi.c1pro.ui.components.GroupedSection
@@ -71,13 +85,17 @@ fun DeviceScreen(
     viewModel: AppViewModel,
     onRequestPermissions: () -> Unit
 ) {
+    val context = LocalContext.current
     val telemetry by viewModel.penTelemetry.collectAsStateWithLifecycle()
     val scanned by viewModel.scannedDevices.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val wifiState by viewModel.wifiState.collectAsStateWithLifecycle()
+    val wifiLink by viewModel.wifiLinkState.collectAsStateWithLifecycle()
+    val audioInputs by viewModel.externalAudioInputs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var pendingDeletePenSession by remember { mutableStateOf<C1ProProtocol.PenRecordingSession?>(null) }
+    var showDriversCatalog by remember { mutableStateOf(false) }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) viewModel.importFromUsbFolder(uri)
@@ -87,6 +105,9 @@ fun DeviceScreen(
     }
 
     val isReady = telemetry.connectionState == BleConnectionState.READY
+    val knownSsn = telemetry.ssn.ifBlank { settings.hardwareSettings.lastKnownSsn }
+    val wifiCreds = remember(knownSsn) { C1ProProtocol.deriveWifiCredentials(knownSsn) }
+    val externalOnlyInputs = remember(audioInputs) { audioInputs.filter { it.isExternal } }
 
     LazyColumn(
         modifier = Modifier
@@ -96,10 +117,17 @@ fun DeviceScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text("设备", style = MaterialTheme.typography.headlineSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("多硬件设备中心", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    text = "支持 BLE 专用录音笔、外置蓝牙/USB-C 麦克风与任意品牌 USB 录音笔导入",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppColors.TextTertiary
+                )
+            }
         }
 
-        // ---- 1. Hero C1 Pro Hardware Card ----
+        // ---- 1. Hero BLE Dedicated Recorder Card ----
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -136,7 +164,7 @@ fun DeviceScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = telemetry.deviceName.ifBlank { "搜狗 C1 Pro" },
+                                    text = telemetry.deviceName.ifBlank { "BLE 录音笔 (搜狗 C1 Pro)" },
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 StatusDot(if (isReady) AppColors.SuccessGreen else AppColors.TextTertiary)
@@ -297,7 +325,235 @@ fun DeviceScreen(
             }
         }
 
-        // ---- 2. Pen On-Device Sessions (when connected) ----
+        // ---- 2. Wi-Fi Fast Transfer (Auto-Discover & Direct Connect) ----
+        item {
+            GroupedSection(
+                title = "Wi-Fi 极速快传（自动寻网直连）",
+                footer = "C1 Pro 需通过机身触发开启热点：确保未录音且未插 USB 线，短按一下录音笔电源键，待电源灯呈「蓝灯闪烁」即表示热点已开启；传输完再短按电源键恢复绿灯蓝牙模式。"
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Wifi,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (wifiState.isPenConnected || wifiLink.stage == PenWifiLinkStage.CONNECTED) AppColors.SuccessGreen else AppColors.Ink
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    wifiState.isHandshakeReady -> "Wi-Fi 快传已连接就绪"
+                                    wifiState.isPenConnected -> "笔端已接入 8081，握手中..."
+                                    wifiLink.stage == PenWifiLinkStage.CONNECTED -> "已直连笔端热点，等待笔端握手"
+                                    wifiLink.stage == PenWifiLinkStage.SEARCHING -> "正在寻找笔端热点..."
+                                    telemetry.penWifiOpenActive -> "检测到笔端已开启热点（蓝灯闪烁）"
+                                    else -> "未连接笔端 Wi-Fi 热点"
+                                },
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = when {
+                                    wifiState.isPenConnected -> {
+                                        val volt = wifiState.batteryVoltageMv?.let { " · ${it}mV" } ?: ""
+                                        "${wifiState.lastMessageSummary}$volt"
+                                    }
+                                    wifiLink.stage != PenWifiLinkStage.IDLE -> wifiLink.statusText
+                                    telemetry.penWifiNotice.isNotBlank() -> telemetry.penWifiNotice
+                                    else -> wifiState.lastMessageSummary
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    // Show derived SSID & WPA2 Password (SN last 8 digits) with one-tap Copy
+                    if (wifiCreds != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = AppColors.Background,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "热点名：${wifiCreds.ssid}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AppColors.Ink
+                                    )
+                                    Text(
+                                        text = "密码（SN后8位）：${wifiCreds.password}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppColors.TextSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("PenWifiPassword", wifiCreds.password))
+                                        Toast.makeText(context, "已复制 Wi-Fi 密码：${wifiCreds.password}", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制密码", modifier = Modifier.size(18.dp), tint = AppColors.Ink)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "尚未获取录音笔 SN 号：请先蓝牙连接一次 C1 Pro，App 会自动记住专属热点名与密码。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppColors.TextTertiary
+                        )
+                    }
+
+                    // Primary one-tap direct search & connect button
+                    Button(
+                        onClick = {
+                            onRequestPermissions()
+                            viewModel.connectPenWifiDirect(hiddenOrFuzzyMode = false)
+                        },
+                        enabled = wifiCreds != null && wifiLink.stage != PenWifiLinkStage.SEARCHING,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Ink),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (wifiLink.stage == PenWifiLinkStage.SEARCHING) "正在自动寻网连接..." else "自动寻找并直连笔端 Wi-Fi",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onRequestPermissions()
+                                viewModel.connectPenWifiDirect(hiddenOrFuzzyMode = true)
+                            },
+                            enabled = wifiCreds != null,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text("隐藏热点强连", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (!wifiState.isServerRunning) {
+                                    viewModel.toggleWifiFastTransferServer()
+                                }
+                                try {
+                                    context.startActivity(viewModel.buildOpenSystemWifiIntent())
+                                } catch (_: Exception) {
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text("系统 Wi-Fi 设置", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (wifiLink.stage == PenWifiLinkStage.CONNECTED || wifiState.isServerRunning) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (wifiState.isHandshakeReady) {
+                                TextButton(onClick = { viewModel.requestWifiFileList() }) {
+                                    Text("刷新 Wi-Fi 列表", color = AppColors.Ink)
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            TextButton(
+                                onClick = {
+                                    viewModel.disconnectPenWifi()
+                                    if (wifiState.isServerRunning) viewModel.toggleWifiFastTransferServer()
+                                }
+                            ) {
+                                Text("断开热点并恢复上网", color = AppColors.DangerRed)
+                            }
+                        }
+                    }
+                }
+
+                // Active Wi-Fi download progress
+                wifiState.activeDownloadProgress?.let { dp ->
+                    if (!dp.isFinished) {
+                        InsetDivider()
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val pct = if (dp.totalBytes > 0) (dp.receivedBytes * 100 / dp.totalBytes) else 0
+                            Text("Wi-Fi 极速拉取中 $pct% (${dp.receivedBytes / 1024} / ${dp.totalBytes / 1024} KB)", style = MaterialTheme.typography.labelMedium)
+                            LinearProgressIndicator(
+                                progress = { (dp.receivedBytes.toFloat() / dp.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
+                                color = AppColors.SuccessGreen
+                            )
+                        }
+                    }
+                }
+
+                // Wi-Fi Sessions List when connected
+                if (wifiState.wifiSessions.isNotEmpty()) {
+                    InsetDivider()
+                    wifiState.wifiSessions.forEachIndexed { idx, session ->
+                        if (idx > 0) InsetDivider()
+                        val timeLabel = remember(session.sessionId) {
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                .format(Date(session.sessionId.toLong() * 1000L))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(timeLabel, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Wi-Fi · ${HighlightPromptBuilder.formatTimestamp(session.estimatedDurationSec * 1000L)} · ${"%.1f".format(session.fileSizeBytes / (1024.0 * 1024.0))} MB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Surface(
+                                onClick = { viewModel.downloadPenSessionOverWifi(session) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = AppColors.Ink
+                            ) {
+                                Text(
+                                    text = "快传拉取",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 3. Pen On-Device Sessions (BLE Sync when connected) ----
         if (isReady) {
             item {
                 GroupedSection(
@@ -311,7 +567,7 @@ fun DeviceScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val pct = if (dp.totalBytes > 0) (dp.receivedBytes * 100 / dp.totalBytes) else 0
-                                Text("同步中 #$pct% (${dp.receivedBytes / 1024} / ${dp.totalBytes / 1024} KB)", style = MaterialTheme.typography.labelMedium)
+                                Text("蓝牙同步中 $pct% (${dp.receivedBytes / 1024} / ${dp.totalBytes / 1024} KB)", style = MaterialTheme.typography.labelMedium)
                                 LinearProgressIndicator(
                                     progress = { (dp.receivedBytes.toFloat() / dp.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
@@ -362,7 +618,7 @@ fun DeviceScreen(
                 }
             }
 
-            // ---- 3. Pen Hardware Settings ----
+            // ---- 4. Pen Hardware Settings ----
             item {
                 GroupedSection(title = "机身拾音参数") {
                     GroupedSwitchRow(
@@ -407,11 +663,71 @@ fun DeviceScreen(
             }
         }
 
-        // ---- 4. Fast Transfer & USB OTG Import ----
+        // ---- 5. Generic External Microphones (Bluetooth Headset / Lavalier / USB-C UAC) ----
         item {
             GroupedSection(
-                title = "高速导入与 Wi-Fi 快传",
-                footer = "数小时长录音建议直接用 USB-C 线接入手机，点上方选 RECORD 目录秒速导入。"
+                title = "外置麦克风（蓝牙耳机 / 领夹麦 / USB-C 麦）",
+                footer = "连接 DJI Mic、Rode、USB-C 外置声卡或任意蓝牙耳机后，点选即可在「录音 -> 外置麦」直接实时流式转写。"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (externalOnlyInputs.isEmpty()) "当前未检测到外置音频输入" else "已检测到 ${externalOnlyInputs.size} 个外置麦克风",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppColors.TextSecondary
+                    )
+                    TextButton(onClick = { viewModel.refreshExternalAudioInputs() }) {
+                        Text("刷新列表", style = MaterialTheme.typography.labelMedium, color = AppColors.Ink)
+                    }
+                }
+
+                if (externalOnlyInputs.isNotEmpty()) {
+                    externalOnlyInputs.forEach { dev ->
+                        InsetDivider()
+                        val selected = settings.hardwareSettings.selectedExternalInputId == dev.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.selectExternalInputDevice(dev.id) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = when (dev.category) {
+                                    ExternalInputCategory.USB_AUDIO -> Icons.Outlined.Usb
+                                    ExternalInputCategory.BLUETOOTH_MIC -> Icons.Outlined.HeadsetMic
+                                    else -> Icons.Outlined.Mic
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (selected) AppColors.SuccessGreen else AppColors.Ink
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dev.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(dev.category.label, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary)
+                            }
+                            PillTag(
+                                text = if (selected) "已选用" else "选用",
+                                bgColor = if (selected) AppColors.SuccessGreenBg else AppColors.SurfaceMuted,
+                                textColor = if (selected) AppColors.SuccessGreen else AppColors.Ink
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 6. Universal USB Mass Storage & Multi-Format Audio Import ----
+        item {
+            GroupedSection(
+                title = "通用 USB 录音笔与多格式音频导入",
+                footer = "兼容搜狗 C1 Pro、索尼、讯飞、爱国者、奥林巴斯、飞利浦等所有 U盘录音笔及手机本地音频，自动硬件解码转 16kHz WAV。"
             ) {
                 Row(
                     modifier = Modifier
@@ -423,8 +739,8 @@ fun DeviceScreen(
                     Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("USB-C U盘批量导入", style = MaterialTheme.typography.bodyLarge)
-                        Text("选择 C1 Pro U盘中的 RECORD 文件夹", style = MaterialTheme.typography.bodySmall)
+                        Text("USB-C U盘目录批量导入", style = MaterialTheme.typography.bodyLarge)
+                        Text("选择任意录音笔的 RECORD / VOICE 文件夹", style = MaterialTheme.typography.bodySmall)
                     }
                     PillTag(text = "打开", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
                 }
@@ -432,25 +748,91 @@ fun DeviceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { singleFilePicker.launch(arrayOf("*/*")) }
+                        .clickable { singleFilePicker.launch(arrayOf("audio/*", "*/*")) }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Outlined.Usb, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("导入单个音频文件", style = MaterialTheme.typography.bodyLarge)
-                        Text("支持 .WAV 或 C1 Pro 原生 .AVO（自动 Opus 解码）", style = MaterialTheme.typography.bodySmall)
+                        Text("导入单个多格式音频文件", style = MaterialTheme.typography.bodyLarge)
+                        Text("支持 WAV / AVO / MP3 / M4A / OPUS / OGG / FLAC", style = MaterialTheme.typography.bodySmall)
                     }
                     PillTag(text = "选择", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
                 }
-                InsetDivider()
-                GroupedSwitchRow(
-                    title = "Wi-Fi 快传服务 (端口 8081)",
-                    subtitle = wifiState.batteryVoltageMv?.let { "${wifiState.lastMessageSummary} · ${it}mV" } ?: wifiState.lastMessageSummary,
-                    checked = wifiState.isServerRunning,
-                    onCheckedChange = { viewModel.toggleWifiFastTransferServer() }
-                )
+            }
+        }
+
+        // ---- 7. Open Multi-Hardware Driver Registry ----
+        item {
+            GroupedSection(
+                title = "开源多硬件驱动架构",
+                footer = "所有硬件均复用同一套本地离线转写、声纹分离、重点标记与大模型纪要引擎，后续可持续通过插件驱动接入更多开放协议硬件。"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDriversCatalog = !showDriversCatalog }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("查看已内置与规划适配的硬件驱动", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "已内置 ${HardwareDriverRegistry.activeDrivers().size} 类 · 开源路线图 ${HardwareDriverRegistry.roadmapDrivers().size} 类",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    PillTag(
+                        text = if (showDriversCatalog) "收起" else "展开",
+                        bgColor = AppColors.SurfaceMuted,
+                        textColor = AppColors.Ink
+                    )
+                }
+
+                if (showDriversCatalog) {
+                    HardwareDriverRegistry.allDrivers.forEach { driver ->
+                        InsetDivider()
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(driver.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(8.dp))
+                                PillTag(
+                                    text = driver.supportLevel.badge,
+                                    bgColor = when (driver.supportLevel) {
+                                        DriverSupportLevel.VERIFIED -> AppColors.SuccessGreenBg
+                                        DriverSupportLevel.BUILT_IN -> AppColors.SurfaceMuted
+                                        DriverSupportLevel.ROADMAP -> AppColors.HighlightAmberBg
+                                    },
+                                    textColor = when (driver.supportLevel) {
+                                        DriverSupportLevel.VERIFIED -> AppColors.SuccessGreen
+                                        DriverSupportLevel.BUILT_IN -> AppColors.Ink
+                                        DriverSupportLevel.ROADMAP -> AppColors.HighlightAmber
+                                    }
+                                )
+                            }
+                            Text(driver.description, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary)
+                            if (driver.protocolSpec.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Outlined.SettingsEthernet, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppColors.TextTertiary)
+                                    Text(driver.protocolSpec, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = AppColors.TextTertiary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

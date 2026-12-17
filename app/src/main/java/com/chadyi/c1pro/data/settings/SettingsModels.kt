@@ -81,13 +81,19 @@ data class HighlightSettings(
 data class HardwareSettings(
     val lastDeviceAddress: String = "",
     val lastDeviceName: String = "",
+    val lastKnownSsn: String = "",
     val bindToken: String = C1ProProtocol.deriveBindToken(),
     val autoReconnect: Boolean = true,
     val channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
     val defaultRecScene: Int = 1,
     val defaultRecMode: Int = 0,
     val recLedEnabled: Boolean = true,
-    val deletePenCopyAfterLiveRecord: Boolean = false
+    val deletePenCopyAfterLiveRecord: Boolean = false,
+    val autoFollowPenRecordKey: Boolean = true,
+    val autoLaunchRecordUiOnPenKey: Boolean = true,
+    val bleKeepAliveEnabled: Boolean = false,
+    val autoConnectPenWifiOnInd: Boolean = true,
+    val selectedExternalInputId: Int = -1
 )
 
 @Serializable

@@ -3,6 +3,9 @@ package com.chadyi.c1pro.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -923,6 +926,89 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     },
                                     valueRange = 0.12f..0.60f,
                                     colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        val canOverlay = Settings.canDrawOverlays(context)
+                        GroupedSection(
+                            title = "录音笔按键自动拉起与后台保活",
+                            footer = "Android 10+ 限制后台直接弹出页面：若希望在手机桌面/其他 App 或息屏状态下按下录音笔按键时自动拉起录音页，请开启「蓝牙后台保活」并点击下方授予「显示在其他应用上层」权限（小米/OPPO/vivo 请同时在系统应用信息中允许「后台弹出界面」）。"
+                        ) {
+                            GroupedSwitchRow(
+                                title = "跟随机身录音键自动开录与停录",
+                                subtitle = "在录音笔上按录音键时，手机自动接入蓝牙音频流并同步实时转写",
+                                checked = hw.autoFollowPenRecordKey,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(hardwareSettings = it.hardwareSettings.copy(autoFollowPenRecordKey = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "笔端开录时自动拉起手机录音界面",
+                                subtitle = "切回录音页并推送强提醒通知；授予悬浮窗权限后支持从后台直接弹出",
+                                checked = hw.autoLaunchRecordUiOnPenKey,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(hardwareSettings = it.hardwareSettings.copy(autoLaunchRecordUiOnPenKey = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "蓝牙后台待机保活（监听机身按键）",
+                                subtitle = "蓝牙已连接时常驻低功耗前台通知，避免切后台或息屏后被系统杀进程",
+                                checked = hw.bleKeepAliveEnabled,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(hardwareSettings = it.hardwareSettings.copy(bleKeepAliveEnabled = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "笔端开 Wi-Fi 时自动寻找并直连热点",
+                                subtitle = "短按录音笔电源键开启 Wi-Fi 后，自动启动快传并发起系统寻网直连",
+                                checked = hw.autoConnectPenWifiOnInd,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(hardwareSettings = it.hardwareSettings.copy(autoConnectPenWifiOnInd = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        try {
+                                            val intent = Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}")
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("后台拉起 / 显示在其他应用上层权限", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = if (canOverlay) "已授权：后台按录音笔键可直接弹出录音页" else "未授权：点击前往系统设置开启",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AppColors.TextSecondary
+                                    )
+                                }
+                                PillTag(
+                                    text = if (canOverlay) "已授权" else "去开启",
+                                    bgColor = if (canOverlay) AppColors.SuccessGreenBg else AppColors.HighlightAmberBg,
+                                    textColor = if (canOverlay) AppColors.SuccessGreen else AppColors.HighlightAmber
                                 )
                             }
                         }

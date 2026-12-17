@@ -69,6 +69,7 @@ fun RecordScreen(
 ) {
     val liveState by viewModel.liveState.collectAsStateWithLifecycle()
     val telemetry by viewModel.penTelemetry.collectAsStateWithLifecycle()
+    val externalInputs by viewModel.externalAudioInputs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var selectedTag by remember(settings.highlightSettings.quickTags) {
@@ -86,6 +87,7 @@ fun RecordScreen(
     }
 
     val isPenReady = telemetry.connectionState == BleConnectionState.READY
+    val connectedExternalCount = externalInputs.count { it.isExternal }
     val isBusy = liveState.isStarting || liveState.isStopping
 
     Column(
@@ -93,7 +95,7 @@ fun RecordScreen(
             .fillMaxSize()
             .background(AppColors.Background)
     ) {
-        // ---- Minimalist Top Context Bar (Orca-style) ----
+        // ---- Minimalist Top Context Bar (Orca-style Multi-Hardware Switcher) ----
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -102,13 +104,23 @@ fun RecordScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             SegmentedPillBar(
-                options = listOf("C1 Pro", "手机麦"),
-                selectedIndex = if (liveState.source == LiveAudioSource.C1_PRO_BLE) 0 else 1,
+                options = listOf("BLE 笔", "外置麦", "手机麦"),
+                selectedIndex = when (liveState.source) {
+                    LiveAudioSource.C1_PRO_BLE -> 0
+                    LiveAudioSource.EXTERNAL_MIC -> 1
+                    LiveAudioSource.PHONE_MIC -> 2
+                },
                 onSelected = { idx ->
-                    viewModel.selectLiveSource(if (idx == 0) LiveAudioSource.C1_PRO_BLE else LiveAudioSource.PHONE_MIC)
+                    viewModel.selectLiveSource(
+                        when (idx) {
+                            0 -> LiveAudioSource.C1_PRO_BLE
+                            1 -> LiveAudioSource.EXTERNAL_MIC
+                            else -> LiveAudioSource.PHONE_MIC
+                        }
+                    )
                 },
                 enabled = !liveState.isRecording && !isBusy,
-                modifier = Modifier.width(156.dp)
+                modifier = Modifier.width(204.dp)
             )
 
             Surface(
@@ -124,13 +136,21 @@ fun RecordScreen(
                     StatusDot(
                         color = when {
                             liveState.isRecording -> AppColors.RecordCrimson
+                            liveState.source == LiveAudioSource.EXTERNAL_MIC && connectedExternalCount > 0 -> AppColors.SuccessGreen
                             isPenReady -> AppColors.SuccessGreen
                             else -> AppColors.TextTertiary
                         }
                     )
-                    val bat = if (isPenReady && telemetry.batteryPercent >= 0) " · ${telemetry.batteryPercent}%" else ""
+                    val pillText = when {
+                        liveState.source == LiveAudioSource.EXTERNAL_MIC && connectedExternalCount > 0 ->
+                            "外置麦 ($connectedExternalCount)"
+                        isPenReady && telemetry.batteryPercent >= 0 ->
+                            "已连 · ${telemetry.batteryPercent}%"
+                        isPenReady -> "已连接"
+                        else -> "设备中心"
+                    }
                     Text(
-                        text = if (isPenReady) "已连接$bat" else "连接设备",
+                        text = pillText,
                         style = MaterialTheme.typography.labelMedium,
                         color = AppColors.TextPrimary
                     )
@@ -193,8 +213,16 @@ fun RecordScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (liveState.triggeredByPenButton) {
+                        Spacer(Modifier.width(6.dp))
+                        PillTag(
+                            text = "机身触发",
+                            bgColor = AppColors.SuccessGreenBg,
+                            textColor = AppColors.SuccessGreen
+                        )
+                    }
                     if (liveState.highlights.isNotEmpty() || liveState.finalizedSegments.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         PillTag(
                             text = "${liveState.highlights.size} 重点",
                             bgColor = if (liveState.highlights.isNotEmpty()) AppColors.HighlightAmberBg else AppColors.SurfaceMuted,

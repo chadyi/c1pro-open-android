@@ -1,10 +1,14 @@
 package com.chadyi.c1pro.hardware.c1pro
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,11 +17,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.sqrt
 
 /**
- * Fallback 16 kHz mono PCM16 audio capture using the Android phone's built-in microphone.
- * Uses AudioSource.MIC (better consistent gain across OEM Android ROMs than VOICE_RECOGNITION)
- * plus optional hardware NoiseSuppressor, feeding into our AudioPreprocessor AGC pipeline.
+ * 16 kHz mono PCM16 audio capture supporting:
+ * - Android built-in microphone
+ * - External USB-C UAC microphones / audio interfaces / wireless lavalier receivers
+ * - Bluetooth HFP/SCO & BLE Audio headset microphones (with proper SCO/communication routing)
+ * - Wired 3.5mm headset microphones
  */
-class PhoneMicAudioSource {
+class PhoneMicAudioSource(private val context: Context? = null) {
 
     companion object {
         const val SAMPLE_RATE = 16000
@@ -26,34 +32,61 @@ class PhoneMicAudioSource {
     private var audioRecord: AudioRecord? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var captureJob: Job? = null
+    private var activeBluetoothSco: Boolean = false
+    private var usedCommunicationDeviceApi: Boolean = false
 
     @SuppressLint("MissingPermission")
     fun start(
         scope: CoroutineScope,
+        preferredDevice: AudioDeviceInfo? = null,
         onPcmChunk: (pcm16Le: ByteArray, rmsNormalized: Float) -> Unit
     ): Boolean {
         stop()
+
+        val isBluetoothInput = preferredDevice != null && (
+            preferredDevice.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && preferredDevice.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            )
+        if (isBluetoothInput) {
+            activateBluetoothMicRouting(preferredDevice)
+        }
+
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(6400)
 
+        val audioSource = if (isBluetoothInput) {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        } else {
+            MediaRecorder.AudioSource.MIC
+        }
+
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                audioSource,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuf * 2
             )
         } catch (_: Exception) {
+            releaseBluetoothMicRouting()
             return false
         }
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
+            releaseBluetoothMicRouting()
             return false
+        }
+
+        if (preferredDevice != null) {
+            try {
+                record.setPreferredDevice(preferredDevice)
+            } catch (_: Exception) {
+            }
         }
 
         audioRecord = record
@@ -66,7 +99,12 @@ class PhoneMicAudioSource {
         } catch (_: Exception) {
         }
 
-        record.startRecording()
+        try {
+            record.startRecording()
+        } catch (_: Exception) {
+            stop()
+            return false
+        }
 
         captureJob = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(1600) // 100 ms per chunk at 16 kHz
@@ -90,6 +128,56 @@ class PhoneMicAudioSource {
         return true
     }
 
+    private fun activateBluetoothMicRouting(device: AudioDeviceInfo?) {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val commDevice = am.availableCommunicationDevices.firstOrNull {
+                    (device != null && it.id == device.id) ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (commDevice != null) {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    usedCommunicationDeviceApi = am.setCommunicationDevice(commDevice)
+                    activeBluetoothSco = usedCommunicationDeviceApi
+                    return
+                }
+            }
+            @Suppress("DEPRECATION")
+            if (am.isBluetoothScoAvailableOffCall) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                am.isBluetoothScoOn = true
+                activeBluetoothSco = true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseBluetoothMicRouting() {
+        if (!activeBluetoothSco) return
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && usedCommunicationDeviceApi) {
+                    am.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = false
+                    @Suppress("DEPRECATION")
+                    am.stopBluetoothSco()
+                }
+                am.mode = AudioManager.MODE_NORMAL
+            } catch (_: Exception) {
+            }
+        }
+        activeBluetoothSco = false
+        usedCommunicationDeviceApi = false
+    }
+
     fun stop() {
         captureJob?.cancel()
         captureJob = null
@@ -107,5 +195,6 @@ class PhoneMicAudioSource {
         } catch (_: Exception) {
         }
         audioRecord = null
+        releaseBluetoothMicRouting()
     }
 }
