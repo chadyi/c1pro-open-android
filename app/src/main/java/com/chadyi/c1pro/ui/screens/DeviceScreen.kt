@@ -117,14 +117,7 @@ fun DeviceScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("多硬件设备中心", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    text = "支持 BLE 专用录音笔、外置蓝牙/USB-C 麦克风与任意品牌 USB 录音笔导入",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppColors.TextTertiary
-                )
-            }
+            Text("设备", style = MaterialTheme.typography.headlineSmall)
         }
 
         // ---- 1. Hero BLE Dedicated Recorder Card ----
@@ -314,12 +307,6 @@ fun DeviceScreen(
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            text = "首次绑定：关机后长按电源键 5 秒至蓝灯闪烁 -> 点击扫描连接 -> 提示确认时短按电源键即可永久绑定。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AppColors.TextTertiary
-                        )
                     }
                 }
             }
@@ -752,10 +739,7 @@ fun DeviceScreen(
                                 tint = if (selected) AppColors.SuccessGreen else AppColors.Ink
                             )
                             Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(dev.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(dev.category.label, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary)
-                            }
+                            Text(dev.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                             PillTag(
                                 text = if (selected) "已选用" else "选用",
                                 bgColor = if (selected) AppColors.SuccessGreenBg else AppColors.SurfaceMuted,
@@ -782,10 +766,7 @@ fun DeviceScreen(
                 ) {
                     Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("USB-C U盘目录批量导入", style = MaterialTheme.typography.bodyLarge)
-                        Text("选择任意录音笔的 RECORD / VOICE 文件夹", style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text("USB-C U盘目录批量导入", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     PillTag(text = "打开", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
                 }
                 InsetDivider()
@@ -798,10 +779,7 @@ fun DeviceScreen(
                 ) {
                     Icon(Icons.Outlined.Usb, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("导入单个多格式音频文件", style = MaterialTheme.typography.bodyLarge)
-                        Text("支持 WAV / AVO / MP3 / M4A / OPUS / OGG / FLAC", style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text("导入单个多格式音频文件", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     PillTag(text = "选择", bgColor = AppColors.SurfaceMuted, textColor = AppColors.Ink)
                 }
             }
@@ -822,13 +800,7 @@ fun DeviceScreen(
                 ) {
                     Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Ink)
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("查看已内置与规划适配的硬件驱动", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            text = "已内置 ${HardwareDriverRegistry.activeDrivers().size} 类 · 开源路线图 ${HardwareDriverRegistry.roadmapDrivers().size} 类",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
+                    Text("多硬件驱动列表", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     PillTag(
                         text = if (showDriversCatalog) "收起" else "展开",
                         bgColor = AppColors.SurfaceMuted,
@@ -839,41 +811,28 @@ fun DeviceScreen(
                 if (showDriversCatalog) {
                     HardwareDriverRegistry.allDrivers.forEach { driver ->
                         InsetDivider()
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(driver.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                Spacer(Modifier.width(8.dp))
-                                PillTag(
-                                    text = driver.supportLevel.badge,
-                                    bgColor = when (driver.supportLevel) {
-                                        DriverSupportLevel.VERIFIED -> AppColors.SuccessGreenBg
-                                        DriverSupportLevel.BUILT_IN -> AppColors.SurfaceMuted
-                                        DriverSupportLevel.ROADMAP -> AppColors.HighlightAmberBg
-                                    },
-                                    textColor = when (driver.supportLevel) {
-                                        DriverSupportLevel.VERIFIED -> AppColors.SuccessGreen
-                                        DriverSupportLevel.BUILT_IN -> AppColors.Ink
-                                        DriverSupportLevel.ROADMAP -> AppColors.HighlightAmber
-                                    }
-                                )
-                            }
-                            Text(driver.description, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary)
-                            if (driver.protocolSpec.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Outlined.SettingsEthernet, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppColors.TextTertiary)
-                                    Text(driver.protocolSpec, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = AppColors.TextTertiary)
+                            Text(driver.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            PillTag(
+                                text = driver.supportLevel.badge,
+                                bgColor = when (driver.supportLevel) {
+                                    DriverSupportLevel.VERIFIED -> AppColors.SuccessGreenBg
+                                    DriverSupportLevel.BUILT_IN -> AppColors.SurfaceMuted
+                                    DriverSupportLevel.ROADMAP -> AppColors.HighlightAmberBg
+                                },
+                                textColor = when (driver.supportLevel) {
+                                    DriverSupportLevel.VERIFIED -> AppColors.SuccessGreen
+                                    DriverSupportLevel.BUILT_IN -> AppColors.Ink
+                                    DriverSupportLevel.ROADMAP -> AppColors.HighlightAmber
                                 }
-                            }
+                            )
                         }
                     }
                 }

@@ -360,11 +360,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (rec != null && localVoiceprintEngine.isReady(vpModelId)) {
                 val wavFile = File(rec.wavFilePath)
                 val endMs = (segment.endMs).coerceAtLeast(segment.startMs + 2500L)
+                val pre = settings.value.audioPreprocessSettings
+                val preConfig = AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    fixedGainDb = pre.fixedGainDb,
+                    maxAgcGainDb = pre.maxAgcGainDb
+                )
                 val newVec = localVoiceprintEngine.extractEmbeddingFromWavSlice(
                     wavFile = wavFile,
                     startMs = segment.startMs,
                     endMs = endMs,
-                    modelId = vpModelId
+                    modelId = vpModelId,
+                    preprocessConfig = preConfig
                 )
                 if (newVec != null) {
                     val allProfiles = db.speakerProfileDao().getAllProfiles()
@@ -430,10 +438,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     unknownPrefix = curSettings.speakerSettings.defaultSpeakerPrefix
                 )
 
+                val pre = curSettings.audioPreprocessSettings
+                val preConfig = AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    fixedGainDb = pre.fixedGainDb,
+                    maxAgcGainDb = pre.maxAgcGainDb
+                )
                 val detectedNames = mutableSetOf<String>()
                 for (seg in segments) {
                     val endMs = seg.endMs.coerceAtLeast(seg.startMs + 2000L)
-                    val vec = localVoiceprintEngine.extractEmbeddingFromWavSlice(wavFile, seg.startMs, endMs, vpModelId)
+                    val vec = localVoiceprintEngine.extractEmbeddingFromWavSlice(wavFile, seg.startMs, endMs, vpModelId, preConfig)
                     if (vec != null) {
                         val match = clusterer.identify(vec)
                         if (match.speakerLabel.isNotBlank()) {
@@ -495,14 +510,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     VolcengineFlashBatchTranscriber.transcribeWavFile(
                         config = cfg,
                         wavFile = wavFile,
-                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix
+                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
+                        preprocessConfig = preConfig
                     ) { p ->
                         _batchTranscribeState.update { it.copy(progress = p) }
                     }
                 }
 
                 else -> {
-                    BatchAsrTranscriber.transcribeWavFile(cfg, wavFile) { p ->
+                    BatchAsrTranscriber.transcribeWavFile(cfg, wavFile, preprocessConfig = preConfig) { p ->
                         _batchTranscribeState.update { it.copy(progress = p) }
                     }
                 }
@@ -636,6 +652,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun buildShareRawAudioIntent(recordingId: Long): Intent? = withContext(Dispatchers.IO) {
+        val rec = db.recordingDao().getRecordingById(recordingId) ?: return@withContext null
+        val wavFile = File(rec.wavFilePath)
+        if (!wavFile.exists()) return@withContext null
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", wavFile)
+        Intent(Intent.ACTION_SEND).apply {
+            type = "audio/wav"
+            putExtra(Intent.EXTRA_SUBJECT, "${rec.title}.wav")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    suspend fun buildShareRawAvoIntent(recordingId: Long): Intent? = withContext(Dispatchers.IO) {
+        val rec = db.recordingDao().getRecordingById(recordingId) ?: return@withContext null
+        val avoPath = rec.avoFilePath ?: return@withContext null
+        val avoFile = File(avoPath)
+        if (!avoFile.exists()) return@withContext null
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", avoFile)
+        Intent(Intent.ACTION_SEND).apply {
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_SUBJECT, "${rec.title}.avo")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     // ---- C1 Pro BLE, Wi-Fi & USB Hardware Operations ----
 
     fun startBleScan() = bleManager.startScan()
@@ -699,17 +742,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val pre = settings.value.audioPreprocessSettings
             val durationMs = WavFileWriter.convertAvoToWav(
                 avoFile = avoFile,
                 wavFile = wavFile,
                 channelMode = settings.value.hardwareSettings.channelMode,
-                preprocessConfig = AudioPreprocessConfig(
-                    highPassEnabled = pre.highPassEnabled,
-                    agcEnabled = pre.agcEnabled,
-                    fixedGainDb = pre.fixedGainDb,
-                    maxAgcGainDb = pre.maxAgcGainDb
-                )
+                preprocessConfig = null
             )
             val createdMs = session.sessionId.toLong() * 1000L
             val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(createdMs))
@@ -822,17 +859,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val pre = settings.value.audioPreprocessSettings
             val durationMs = WavFileWriter.convertAvoToWav(
                 avoFile = avoFile,
                 wavFile = wavFile,
                 channelMode = settings.value.hardwareSettings.channelMode,
-                preprocessConfig = AudioPreprocessConfig(
-                    highPassEnabled = pre.highPassEnabled,
-                    agcEnabled = pre.agcEnabled,
-                    fixedGainDb = pre.fixedGainDb,
-                    maxAgcGainDb = pre.maxAgcGainDb
-                )
+                preprocessConfig = null
             )
             val createdMs = session.sessionId.toLong() * 1000L
             val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(createdMs))
@@ -866,18 +897,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importFromUsbFolder(treeUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(app.filesDir, "recordings").apply { mkdirs() }
-            val pre = settings.value.audioPreprocessSettings
-            val preConfig = AudioPreprocessConfig(
-                highPassEnabled = pre.highPassEnabled,
-                agcEnabled = pre.agcEnabled,
-                fixedGainDb = pre.fixedGainDb,
-                maxAgcGainDb = pre.maxAgcGainDb
-            )
             val imported = usbImportManager.importFolderTree(
                 treeUri = treeUri,
                 targetDir = dir,
                 channelMode = settings.value.hardwareSettings.channelMode,
-                preprocessConfig = preConfig
+                preprocessConfig = null
             )
             for (item in imported) {
                 db.recordingDao().insert(
@@ -899,18 +923,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importSingleAudioFile(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(app.filesDir, "recordings").apply { mkdirs() }
-            val pre = settings.value.audioPreprocessSettings
-            val preConfig = AudioPreprocessConfig(
-                highPassEnabled = pre.highPassEnabled,
-                agcEnabled = pre.agcEnabled,
-                fixedGainDb = pre.fixedGainDb,
-                maxAgcGainDb = pre.maxAgcGainDb
-            )
             val item = usbImportManager.importSingleUri(
                 uri = uri,
                 targetDir = dir,
                 channelMode = settings.value.hardwareSettings.channelMode,
-                preprocessConfig = preConfig
+                preprocessConfig = null
             )
             if (item == null) {
                 showToast("导入失败，无法读取该文件")

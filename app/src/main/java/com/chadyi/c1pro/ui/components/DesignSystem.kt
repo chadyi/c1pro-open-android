@@ -127,14 +127,6 @@ fun GroupedSection(
                 content()
             }
         }
-        if (!footer.isNullOrBlank()) {
-            Text(
-                text = footer,
-                style = MaterialTheme.typography.bodySmall,
-                color = AppColors.TextTertiary,
-                modifier = Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp)
-            )
-        }
     }
 }
 
@@ -170,18 +162,12 @@ fun GroupedNavRow(
             tint = AppColors.Ink
         )
         Spacer(Modifier.width(13.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppColors.TextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
         if (badgeColor != null) {
             StatusDot(badgeColor)
             Spacer(Modifier.width(6.dp))
@@ -219,16 +205,14 @@ fun GroupedSwitchRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier
                 .weight(1f)
                 .padding(end = 12.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = AppColors.TextTertiary)
-            }
-        }
+        )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

@@ -39,7 +39,7 @@ class UsbImportManager(private val context: Context) {
         uri: Uri,
         targetDir: File,
         channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
-        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
+        preprocessConfig: AudioPreprocessConfig? = null
     ): ImportedUsbAudio? = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromSingleUri(context, uri)
         val name = doc?.name ?: "import_${System.currentTimeMillis()}.wav"
@@ -50,7 +50,7 @@ class UsbImportManager(private val context: Context) {
         treeUri: Uri,
         targetDir: File,
         channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
-        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
+        preprocessConfig: AudioPreprocessConfig? = null
     ): List<ImportedUsbAudio> = withContext(Dispatchers.IO) {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
         val found = mutableListOf<DocumentFile>()
@@ -102,7 +102,7 @@ class UsbImportManager(private val context: Context) {
         targetDir: File,
         channelMode: AudioChannelMode,
         parentHint: String? = null,
-        preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
+        preprocessConfig: AudioPreprocessConfig? = null
     ): ImportedUsbAudio? {
         targetDir.mkdirs()
         val stamp = System.currentTimeMillis()

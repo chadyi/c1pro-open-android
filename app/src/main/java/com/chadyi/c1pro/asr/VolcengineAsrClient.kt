@@ -1,5 +1,7 @@
 package com.chadyi.c1pro.asr
 
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
+import com.chadyi.c1pro.audio.AudioPreprocessor
 import com.chadyi.c1pro.data.settings.AsrProviderConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -617,6 +619,7 @@ object VolcengineFlashBatchTranscriber {
         config: AsrProviderConfig,
         wavFile: File,
         speakerPrefix: String = "说话人",
+        preprocessConfig: AudioPreprocessConfig? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<List<BatchTranscriptSegment>> = withContext(Dispatchers.IO) {
         if (!wavFile.exists()) return@withContext Result.failure(IllegalArgumentException("音频文件不存在"))
@@ -642,9 +645,10 @@ object VolcengineFlashBatchTranscriber {
             for (idx in 0 until totalChunks) {
                 val startByte = idx * maxChunkBytes
                 val endByte = minOf(pcmData.size, startByte + maxChunkBytes)
-                val slice = pcmData.copyOfRange(startByte, endByte)
+                val rawSlice = pcmData.copyOfRange(startByte, endByte)
+                val asrSlice = AudioPreprocessor.preprocessPcmForAsrIfNeeded(rawSlice, preprocessConfig)
                 val baseOffsetMs = (startByte.toLong() * 1000L) / bytesPerSec
-                val wavChunk = OpenAiChunkStreamingAsrClient.wrapPcmAsWav(slice)
+                val wavChunk = OpenAiChunkStreamingAsrClient.wrapPcmAsWav(asrSlice)
                 val segs = transcribeWavBytes(config, wavChunk, baseOffsetMs, speakerPrefix, client, json)
                 allSegments.addAll(segs)
                 onProgress((idx + 1).toFloat() / totalChunks.toFloat())

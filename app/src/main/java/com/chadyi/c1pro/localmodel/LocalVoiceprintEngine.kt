@@ -1,5 +1,7 @@
 package com.chadyi.c1pro.localmodel
 
+import com.chadyi.c1pro.audio.AudioPreprocessConfig
+import com.chadyi.c1pro.audio.AudioPreprocessor
 import com.chadyi.c1pro.data.db.SpeakerProfileEntity
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
@@ -68,9 +70,11 @@ class LocalVoiceprintEngine(private val modelManager: LocalModelManager) {
         wavFile: File,
         startMs: Long,
         endMs: Long,
-        modelId: String
+        modelId: String,
+        preprocessConfig: AudioPreprocessConfig? = null
     ): FloatArray? = withContext(Dispatchers.IO) {
-        val samples = readWavSliceAsFloat16k(wavFile, startMs, endMs) ?: return@withContext null
+        val rawSamples = readWavSliceAsFloat16k(wavFile, startMs, endMs) ?: return@withContext null
+        val samples = AudioPreprocessor.preprocessFloatSamplesForAsrIfNeeded(rawSamples, preprocessConfig)
         extractEmbedding(samples, modelId)
     }
 

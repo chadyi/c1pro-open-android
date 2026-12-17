@@ -567,11 +567,12 @@ class RecordingSessionCoordinator(
                             if (doubleTapDetector?.feedPcm16Le(frame.monoPcm16Le) == true) {
                                 markHighlight(label = "重点", triggerSource = "PEN_TAP")
                             }
+                            // Persist pure raw unprocessed audio on disk; apply HPF + AGC only to the live ASR stream
+                            wavWriter?.writePcm(frame.monoPcm16Le)
                             val processed = audioPreprocessor?.processPcm16Le(frame.monoPcm16Le)
-                            val finalPcm = processed?.pcm16Le ?: frame.monoPcm16Le
+                            val asrPcm = processed?.pcm16Le ?: frame.monoPcm16Le
                             val level = processed?.rmsNormalized ?: frame.rmsNormalized
-                            wavWriter?.writePcm(finalPcm)
-                            asrClient?.feedPcm(finalPcm)
+                            asrClient?.feedPcm(asrPcm)
                             if (level > peak) peak = level
                         }
                         pushAmplitude(peak)
@@ -595,11 +596,12 @@ class RecordingSessionCoordinator(
                 if (doubleTapDetector?.feedPcm16Le(pcm) == true) {
                     markHighlight(label = "重点", triggerSource = "PEN_TAP")
                 }
+                // Persist pure raw unprocessed audio on disk; apply HPF + AGC only to the live ASR stream
+                wavWriter?.writePcm(pcm)
                 val processed = audioPreprocessor?.processPcm16Le(pcm)
-                val finalPcm = processed?.pcm16Le ?: pcm
+                val asrPcm = processed?.pcm16Le ?: pcm
                 val level = processed?.rmsNormalized ?: rms
-                wavWriter?.writePcm(finalPcm)
-                asrClient?.feedPcm(finalPcm)
+                asrClient?.feedPcm(asrPcm)
                 pushAmplitude(level)
             }
             if (!started) {

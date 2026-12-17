@@ -76,4 +76,27 @@ class AudioPreprocessorTest {
         val tailRms = rms(filtered, 8000, filtered.size)
         assertTrue("85Hz HPF should strip DC + 25Hz rumble below 0.08 RMS, got $tailRms", tailRms < 0.08f)
     }
+
+    @Test
+    fun onTheFlyAsrPreprocessLeavesInputBufferUntouchedAndLiftsQuietRawPcm() {
+        val rawFloat = makeSine(16000, freqHz = 440.0, amplitude = 0.004f)
+        val rawBytes = ByteArray(rawFloat.size * 2)
+        for (i in rawFloat.indices) {
+            val s = (rawFloat[i] * 32767f).toInt().coerceIn(-32768, 32767)
+            rawBytes[i * 2] = (s and 0xFF).toByte()
+            rawBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+        val rawSnapshot = rawBytes.copyOf()
+
+        val boostedBytes = AudioPreprocessor.preprocessPcmForAsrIfNeeded(rawBytes, AudioPreprocessConfig())
+        assertTrue("Original raw PCM array must never be mutated", rawBytes.contentEquals(rawSnapshot))
+
+        val boostedFloat = FloatArray(boostedBytes.size / 2) { i ->
+            val lo = boostedBytes[i * 2].toInt() and 0xFF
+            val hi = boostedBytes[i * 2 + 1].toInt()
+            ((hi shl 8) or lo).toShort() / 32768f
+        }
+        val outRms = rms(boostedFloat, 6400, boostedFloat.size)
+        assertTrue("Quiet raw PCM sent to batch ASR should be lifted above 0.07 RMS, got $outRms", outRms > 0.07f)
+    }
 }

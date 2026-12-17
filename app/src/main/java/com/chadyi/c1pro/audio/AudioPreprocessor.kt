@@ -178,5 +178,73 @@ class AudioPreprocessor(
             val safe = linear.coerceAtLeast(1e-6f)
             return (20.0 * ln(safe.toDouble()) / ln(10.0)).toFloat()
         }
+
+        /**
+         * Applies on-the-fly HPF + smart adaptive AGC to in-memory 16 kHz PCM16 bytes right before
+         * sending them to batch/cloud ASR, without modifying the untouched raw WAV stored on disk.
+         */
+        fun preprocessPcmForAsrIfNeeded(
+            pcm16Le: ByteArray,
+            config: AudioPreprocessConfig?
+        ): ByteArray {
+            if (config == null || pcm16Le.size < 2) return pcm16Le
+            if (!config.agcEnabled && !config.highPassEnabled && config.fixedGainDb <= 0f) return pcm16Le
+
+            val sampleCount = pcm16Le.size / 2
+            var sumSq = 0.0
+            for (i in 0 until sampleCount) {
+                val lo = pcm16Le[i * 2].toInt() and 0xFF
+                val hi = pcm16Le[i * 2 + 1].toInt()
+                val s = ((hi shl 8) or lo).toShort() / 32768.0
+                sumSq += s * s
+            }
+            val overallRms = sqrt(sumSq / sampleCount).toFloat()
+
+            val effective = when {
+                !config.agcEnabled -> config
+                overallRms < 0.035f -> config
+                overallRms < 0.075f -> config.copy(
+                    fixedGainDb = 0f,
+                    maxAgcGainDb = config.maxAgcGainDb.coerceAtMost(16f)
+                )
+                else -> config.copy(agcEnabled = false, fixedGainDb = 0f)
+            }
+            if (!effective.agcEnabled && !effective.highPassEnabled && effective.fixedGainDb <= 0f) {
+                return pcm16Le
+            }
+            return AudioPreprocessor(effective).processPcm16Le(pcm16Le).pcm16Le
+        }
+
+        /**
+         * Applies on-the-fly HPF + smart adaptive AGC to in-memory 16 kHz float samples for local
+         * offline ASR or speaker voiceprint extraction without altering raw WAV files on disk.
+         */
+        fun preprocessFloatSamplesForAsrIfNeeded(
+            rawSamples: FloatArray,
+            config: AudioPreprocessConfig?
+        ): FloatArray {
+            if (config == null || rawSamples.isEmpty()) return rawSamples
+            if (!config.agcEnabled && !config.highPassEnabled && config.fixedGainDb <= 0f) return rawSamples
+
+            var sumSq = 0.0
+            for (s in rawSamples) {
+                sumSq += s.toDouble() * s.toDouble()
+            }
+            val overallRms = sqrt(sumSq / rawSamples.size).toFloat()
+
+            val effective = when {
+                !config.agcEnabled -> config
+                overallRms < 0.035f -> config
+                overallRms < 0.075f -> config.copy(
+                    fixedGainDb = 0f,
+                    maxAgcGainDb = config.maxAgcGainDb.coerceAtMost(16f)
+                )
+                else -> config.copy(agcEnabled = false, fixedGainDb = 0f)
+            }
+            if (!effective.agcEnabled && !effective.highPassEnabled && effective.fixedGainDb <= 0f) {
+                return rawSamples
+            }
+            return AudioPreprocessor(effective).processFloatSamples(rawSamples)
+        }
     }
 }

@@ -242,30 +242,16 @@ fun RecordScreen(
                             .padding(horizontal = 32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    liveState.isStarting -> "正在启动录音..."
-                                    liveState.isStopping -> "正在保存录音..."
-                                    liveState.isRecording -> "正在聆听..."
-                                    else -> "准备就绪"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AppColors.Ink
-                            )
-                            Text(
-                                text = if (liveState.isRecording) {
-                                    "实时字幕与重点标记将在这里流式呈现"
-                                } else {
-                                    "点击下方按钮开始录音，录音中按手机音量键即可息屏盲标重点"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppColors.TextTertiary
-                            )
-                        }
+                        Text(
+                            text = when {
+                                liveState.isStarting -> "正在启动录音..."
+                                liveState.isStopping -> "正在保存录音..."
+                                liveState.isRecording -> "正在聆听..."
+                                else -> "准备就绪"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppColors.Ink
+                        )
                     }
                 } else {
                     val timelineItems: List<TimelineEntry> = remember(
@@ -540,18 +526,6 @@ fun RecordScreen(
                             )
                         }
                     }
-                }
-
-                val hintParts = buildList {
-                    if (settings.highlightSettings.volumeKeyEnabled) add("手机音量键息屏打点")
-                    if (settings.highlightSettings.doubleTapPenEnabled) add("轻敲录音笔两下打点")
-                }
-                if (hintParts.isNotEmpty()) {
-                    Text(
-                        text = hintParts.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppColors.TextTertiary
-                    )
                 }
             }
         }

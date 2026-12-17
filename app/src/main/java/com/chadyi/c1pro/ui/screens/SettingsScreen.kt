@@ -458,7 +458,6 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                             }
                                             Text("${spec.sizeMb}MB", style = MaterialTheme.typography.labelSmall, color = AppColors.TextTertiary)
                                         }
-                                        Text(spec.description, style = MaterialTheme.typography.bodySmall)
 
                                         when (stage) {
                                             ModelInstallStage.DOWNLOADING, ModelInstallStage.EXTRACTING -> {
@@ -573,10 +572,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("System Prompt 与重点加权指令", style = MaterialTheme.typography.titleSmall)
-                                    Text(settings.globalSystemPrompt, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                                }
+                                Text("System Prompt 与重点加权指令", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                 Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp), tint = AppColors.Ink)
                             }
                         }
@@ -597,12 +593,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                         selected = isDefault,
                                         onClick = { viewModel.updateAppSettings { it.copy(activeTemplateId = tpl.id) } }
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(tpl.name, style = MaterialTheme.typography.titleSmall)
-                                        if (tpl.description.isNotBlank()) {
-                                            Text(tpl.description, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
+                                    Text(tpl.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                     IconButton(onClick = { editingTemplate = tpl }) {
                                         Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp), tint = AppColors.Ink)
                                     }
@@ -649,7 +640,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                 InsetDivider()
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                     Text(
-                                        text = "轻敲灵敏度：${(hl.doubleTapSensitivity * 100).toInt()}%（越高越灵敏，嘈杂环境建议 50%~65%）",
+                                        text = "轻敲灵敏度：${(hl.doubleTapSensitivity * 100).toInt()}%",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     Slider(
@@ -751,7 +742,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                             InsetDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                 Text(
-                                    text = "匹配相似度阈值：${"%.2f".format(settings.speakerSettings.voiceprintSimilarityThreshold)}（推荐 0.55~0.65）",
+                                    text = "匹配相似度阈值：${"%.2f".format(settings.speakerSettings.voiceprintSimilarityThreshold)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Slider(
@@ -883,7 +874,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "C1 Pro 基础增益放大：+${pre.fixedGainDb.toInt()} dB（推荐 10~14 dB）",
+                                    text = "转写基础增益：+${pre.fixedGainDb.toInt()} dB",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AppColors.Ink
                                 )
@@ -898,7 +889,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
                                 )
                                 Text(
-                                    text = "AGC 动态增益上限：+${pre.maxAgcGainDb.toInt()} dB（远距离拾音推荐 20~26 dB）",
+                                    text = "AGC 动态增益上限：+${pre.maxAgcGainDb.toInt()} dB",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AppColors.Ink
                                 )
@@ -913,7 +904,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     colors = SliderDefaults.colors(thumbColor = AppColors.Ink, activeTrackColor = AppColors.Ink)
                                 )
                                 Text(
-                                    text = "离线 VAD 语音检测阈值：${"%.2f".format(pre.vadThreshold)}（越低越容易触发转写，默认 0.28）",
+                                    text = "离线 VAD 阈值：${"%.2f".format(pre.vadThreshold)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AppColors.Ink
                                 )
@@ -997,14 +988,11 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("后台拉起 / 显示在其他应用上层权限", style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        text = if (canOverlay) "已授权：后台按录音笔键可直接弹出录音页" else "未授权：点击前往系统设置开启",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AppColors.TextSecondary
-                                    )
-                                }
+                                Text(
+                                    text = "后台拉起 / 显示在其他应用上层权限",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 PillTag(
                                     text = if (canOverlay) "已授权" else "去开启",
                                     bgColor = if (canOverlay) AppColors.SuccessGreenBg else AppColors.HighlightAmberBg,

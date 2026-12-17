@@ -89,7 +89,7 @@ class WavFileWriter(
             wavFile: File,
             channelMode: AudioChannelMode = AudioChannelMode.STEREO_MIX,
             keepStereo: Boolean = false,
-            preprocessConfig: AudioPreprocessConfig? = AudioPreprocessConfig()
+            preprocessConfig: AudioPreprocessConfig? = null
         ): Long {
             val decoder = OpusFrameDecoder()
             val preprocessor = if (!keepStereo && preprocessConfig != null) AudioPreprocessor(preprocessConfig) else null

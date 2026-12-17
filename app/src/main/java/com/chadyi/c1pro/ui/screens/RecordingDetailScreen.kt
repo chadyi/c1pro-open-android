@@ -106,6 +106,7 @@ fun RecordingDetailScreen(
     var selectedTemplateId by remember(settings.activeTemplateId) { mutableStateOf(settings.activeTemplateId) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showAddHighlightDialog by remember { mutableStateOf(false) }
     var editingHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
     var speakerDialogSegment by remember { mutableStateOf<TranscriptSegmentEntity?>(null) }
@@ -152,14 +153,7 @@ fun RecordingDetailScreen(
             }) {
                 Icon(Icons.Outlined.Edit, contentDescription = "重命名", modifier = Modifier.size(19.dp), tint = AppColors.TextSecondary)
             }
-            IconButton(onClick = {
-                scope.launch {
-                    val intent = viewModel.buildShareMarkdownIntent(recordingId)
-                    if (intent != null) {
-                        context.startActivity(Intent.createChooser(intent, "导出会议纪要 Markdown"))
-                    }
-                }
-            }) {
+            IconButton(onClick = { showExportDialog = true }) {
                 Icon(Icons.Outlined.Share, contentDescription = "导出", modifier = Modifier.size(19.dp), tint = AppColors.TextSecondary)
             }
         }
@@ -296,17 +290,7 @@ fun RecordingDetailScreen(
                                         .padding(28.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text("尚未生成会议纪要", style = MaterialTheme.typography.titleSmall, color = AppColors.Ink)
-                                        Text(
-                                            text = "当前模型：${settings.activeLlmProvider().name} · ${settings.activeLlmProvider().model}（含 ${highlights.size} 处重点加权）",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = AppColors.TextTertiary
-                                        )
-                                    }
+                                    Text("尚未生成会议纪要", style = MaterialTheme.typography.titleSmall, color = AppColors.Ink)
                                 }
                             } else {
                                 Column(
@@ -643,6 +627,83 @@ fun RecordingDetailScreen(
     }
 
     // Rename Dialog
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("导出") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = {
+                            showExportDialog = false
+                            scope.launch {
+                                val intent = viewModel.buildShareMarkdownIntent(recordingId)
+                                if (intent != null) {
+                                    context.startActivity(Intent.createChooser(intent, "导出 Markdown"))
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = AppColors.SurfaceMuted,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "导出会议纪要与转写 (.md)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            showExportDialog = false
+                            scope.launch {
+                                val intent = viewModel.buildShareRawAudioIntent(recordingId)
+                                if (intent != null) {
+                                    context.startActivity(Intent.createChooser(intent, "导出原始音频 WAV"))
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = AppColors.SurfaceMuted,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "导出原始未预处理音频 (.wav)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
+                    if (!rec.avoFilePath.isNullOrBlank()) {
+                        Surface(
+                            onClick = {
+                                showExportDialog = false
+                                scope.launch {
+                                    val intent = viewModel.buildShareRawAvoIntent(recordingId)
+                                    if (intent != null) {
+                                        context.startActivity(Intent.createChooser(intent, "导出原始双麦 Opus (.avo)"))
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = AppColors.SurfaceMuted,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "导出笔端原始 Opus 裸流 (.avo)",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
