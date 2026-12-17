@@ -1,6 +1,7 @@
 package com.chadyi.c1pro
 
 import com.chadyi.c1pro.hardware.c1pro.C1ProProtocol
+import com.chadyi.c1pro.hardware.c1pro.ScannedPenHotspot
 import com.chadyi.c1pro.hardware.c1pro.UsbImportManager
 import com.chadyi.c1pro.hardware.core.DriverSupportLevel
 import com.chadyi.c1pro.hardware.core.HardwareCapability
@@ -101,5 +102,13 @@ class WifiAndHardwareDriverTest {
         assertTrue("flac" in UsbImportManager.SUPPORTED_EXTENSIONS)
         assertTrue("avo" in UsbImportManager.SUPPORTED_EXTENSIONS)
         assertTrue("wav" in UsbImportManager.SUPPORTED_EXTENSIONS)
+    }
+
+    @Test
+    fun scannedPenHotspot_detectsSecurityModeAccurately() {
+        val wpa2 = ScannedPenHotspot("搜狗AI录音笔C1 Pro-7101", "aa:bb:cc:dd:ee:ff", "[WPA2-PSK-CCMP][ESS]", 2437, -45)
+        val open = ScannedPenHotspot("搜狗AI录音笔C1 Pro-7101", "aa:bb:cc:dd:ee:ff", "[ESS]", 2437, -45)
+        assertEquals(false, wpa2.isOpenNetwork)
+        assertEquals(true, open.isOpenNetwork)
     }
 }

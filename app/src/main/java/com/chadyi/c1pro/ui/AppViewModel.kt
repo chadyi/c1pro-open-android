@@ -133,9 +133,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (pkt is C1ProProtocol.BlePacket.WifiOpenIndication) {
                     when (pkt.status) {
                         0 -> {
-                            showToast("检测到录音笔已开启 Wi-Fi 热点（蓝灯闪烁）")
+                            showToast("检测到录音笔已开启 Wi-Fi 热点（蓝灯闪烁），3 秒后自动寻网...")
                             if (settings.value.hardwareSettings.autoConnectPenWifiOnInd) {
-                                connectPenWifiDirect(hiddenOrFuzzyMode = false)
+                                // Match Sogou WifiControlManager delay: give C1 Pro RTL8722 radio ~3s to finish booting SoftAP & DHCP
+                                delay(3000L)
+                                if (wifiLinkState.value.stage == com.chadyi.c1pro.hardware.c1pro.PenWifiLinkStage.IDLE ||
+                                    wifiLinkState.value.stage == com.chadyi.c1pro.hardware.c1pro.PenWifiLinkStage.FAILED
+                                ) {
+                                    connectPenWifiDirect(hiddenOrFuzzyMode = false)
+                                }
                             }
                         }
                         11 -> showToast("录音过程中无法开启 Wi-Fi 快传，请先停止录音")
@@ -745,14 +751,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectPenWifiDirect(hiddenOrFuzzyMode: Boolean = false) {
         val ssn = resolveKnownPenSsn()
-        wifiServer.startServer(settings.value.hardwareSettings.bindToken)
+        val token = settings.value.hardwareSettings.bindToken
+        // Pre-start server on wildcard port; once WifiNetworkSpecifier binds the network & DHCP IPv4
+        // arrives, onNetworkBound rebinds TCP :8081 onto the exact Wi-Fi IPv4 interface!
+        wifiServer.startServer(token, hostAddress = null)
         wifiConnector.connectDirectToPenWifi(
             ssn = ssn,
             hiddenOrFuzzyMode = hiddenOrFuzzyMode,
-            onNetworkBound = {
-                showToast("已直连笔端 Wi-Fi 热点，等待录音笔握手...")
+            onNetworkBound = { localIp ->
+                wifiServer.startServer(token, hostAddress = localIp)
+                if (localIp != null) {
+                    showToast("已绑定笔端 Wi-Fi ($localIp:8081)，等待录音笔握手...")
+                }
             }
         )
+    }
+
+    /**
+     * Starts passive system Wi-Fi observation + returns Android 11+ ACTION_WIFI_ADD_NETWORKS Intent
+     * (or falls back to System Wi-Fi Panel) so MIUI/HyperOS/ColorOS/OriginOS can connect via the
+     * regular System Wi-Fi stack without WifiNetworkSpecifier's local-only sandbox drops!
+     */
+    fun prepareSystemWifiSaveAndWatch(): Intent {
+        val ssn = resolveKnownPenSsn()
+        val token = settings.value.hardwareSettings.bindToken
+        wifiServer.startServer(token, hostAddress = null)
+        wifiConnector.startPassiveSystemWifiWatch(ssn) { localIp ->
+            wifiServer.startServer(token, hostAddress = localIp)
+            showToast("检测到系统已连上笔端热点 (${localIp ?: "8081"})，已绑定快传通道")
+        }
+        return wifiConnector.buildSaveToSystemWifiIntent(ssn)
+            ?: wifiConnector.buildOpenSystemWifiIntent()
+    }
+
+    fun startPassiveWifiWatchAndOpenSettings(): Intent {
+        val ssn = resolveKnownPenSsn()
+        val token = settings.value.hardwareSettings.bindToken
+        wifiServer.startServer(token, hostAddress = null)
+        wifiConnector.startPassiveSystemWifiWatch(ssn) { localIp ->
+            wifiServer.startServer(token, hostAddress = localIp)
+            showToast("检测到系统已连上笔端热点 (${localIp ?: "8081"})，已绑定快传通道")
+        }
+        return wifiConnector.buildOpenSystemWifiIntent()
     }
 
     fun disconnectPenWifi() {

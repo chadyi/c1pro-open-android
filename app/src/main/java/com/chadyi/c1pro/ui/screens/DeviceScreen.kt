@@ -417,7 +417,7 @@ fun DeviceScreen(
                         )
                     }
 
-                    // Primary one-tap direct search & connect button
+                    // Primary one-tap direct search & connect button (BSSID + post-DHCP IPv4 rebind)
                     Button(
                         onClick = {
                             onRequestPermissions()
@@ -432,6 +432,22 @@ fun DeviceScreen(
                             text = if (wifiLink.stage == PenWifiLinkStage.SEARCHING) "正在自动寻网连接..." else "自动寻找并直连笔端 Wi-Fi",
                             style = MaterialTheme.typography.labelLarge
                         )
+                    }
+
+                    // Recommended Android 11+ System Wi-Fi Save (avoids MIUI/ColorOS/OriginOS P2P drop!)
+                    OutlinedButton(
+                        onClick = {
+                            onRequestPermissions()
+                            try {
+                                context.startActivity(viewModel.prepareSystemWifiSaveAndWatch())
+                            } catch (_: Exception) {
+                            }
+                        },
+                        enabled = wifiCreds != null,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("免密写入系统 Wi-Fi 并自动绑定（推荐 · 防秒断）", style = MaterialTheme.typography.labelMedium)
                     }
 
                     Row(
@@ -452,11 +468,8 @@ fun DeviceScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (!wifiState.isServerRunning) {
-                                    viewModel.toggleWifiFastTransferServer()
-                                }
                                 try {
-                                    context.startActivity(viewModel.buildOpenSystemWifiIntent())
+                                    context.startActivity(viewModel.startPassiveWifiWatchAndOpenSettings())
                                 } catch (_: Exception) {
                                 }
                             },
@@ -465,6 +478,37 @@ fun DeviceScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                         ) {
                             Text("系统 Wi-Fi 设置", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    // Live Wi-Fi diagnostic log for instant troubleshooting
+                    if (wifiLink.diagnostics.isNotEmpty() || wifiLink.boundLocalIpv4.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AppColors.Background,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (wifiLink.boundLocalIpv4.isNotBlank()) {
+                                    Text(
+                                        text = "本机IP: ${wifiLink.boundLocalIpv4}  网关: ${wifiLink.gatewayIpv4.ifBlank { "--" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppColors.SuccessGreen
+                                    )
+                                }
+                                wifiLink.diagnostics.takeLast(4).forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppColors.TextTertiary
+                                    )
+                                }
+                            }
                         }
                     }
 

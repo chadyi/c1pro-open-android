@@ -50,6 +50,8 @@ class C1ProWifiServer {
     private val json = Json { ignoreUnknownKeys = true }
     private var server: InternalWsServer? = null
     @Volatile
+    private var boundHost: String? = null
+    @Volatile
     private var activeConn: WebSocket? = null
     @Volatile
     private var currentBindToken: String = C1ProProtocol.deriveBindToken()
@@ -72,23 +74,45 @@ class C1ProWifiServer {
     private val _state = MutableStateFlow(WifiTransferState())
     val state: StateFlow<WifiTransferState> = _state.asStateFlow()
 
-    fun startServer(bindToken: String = C1ProProtocol.deriveBindToken()) {
+    @Synchronized
+    fun startServer(bindToken: String = C1ProProtocol.deriveBindToken(), hostAddress: String? = null) {
         currentBindToken = bindToken.ifBlank { C1ProProtocol.deriveBindToken() }
-        if (server != null) return
+        if (server != null && boundHost == hostAddress) return
+        if (server != null) {
+            // If pen is already connected over WebSocket, don't disrupt the live socket
+            if (activeConn?.isOpen == true) return
+            try {
+                server?.stop(300)
+            } catch (_: Exception) {
+            }
+            server = null
+        }
         try {
-            val ws = InternalWsServer(InetSocketAddress(C1ProProtocol.WIFI_WS_PORT))
+            val addr = if (!hostAddress.isNullOrBlank()) {
+                InetSocketAddress(hostAddress, C1ProProtocol.WIFI_WS_PORT)
+            } else {
+                InetSocketAddress(C1ProProtocol.WIFI_WS_PORT)
+            }
+            val ws = InternalWsServer(addr)
             ws.isReuseAddr = true
             ws.connectionLostTimeout = 60
             ws.start()
             server = ws
+            boundHost = hostAddress
+            val listenLabel = if (!hostAddress.isNullOrBlank()) "$hostAddress:${C1ProProtocol.WIFI_WS_PORT}" else ":${C1ProProtocol.WIFI_WS_PORT}"
             _state.update {
                 it.copy(
                     isServerRunning = true,
-                    lastMessageSummary = "Wi-Fi 快传已就绪 (端口 ${C1ProProtocol.WIFI_WS_PORT})，请连接录音笔热点"
+                    lastMessageSummary = "Wi-Fi 快传监听中 ($listenLabel)，等待录音笔连入"
                 )
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start Wi-Fi WS server: ${e.message}")
+            // Fallback to wildcard 0.0.0.0 if explicit IP bind failed
+            if (!hostAddress.isNullOrBlank()) {
+                startServer(currentBindToken, hostAddress = null)
+                return
+            }
             _state.update {
                 it.copy(
                     isServerRunning = false,
@@ -98,6 +122,7 @@ class C1ProWifiServer {
         }
     }
 
+    @Synchronized
     fun stopServer() {
         finishWifiDownload(success = false, error = "Wi-Fi 服务已停止")
         try {
@@ -110,6 +135,7 @@ class C1ProWifiServer {
         } catch (_: Exception) {
         }
         server = null
+        boundHost = null
         _state.value = WifiTransferState(lastMessageSummary = "Wi-Fi 快传服务已停止")
     }
 
