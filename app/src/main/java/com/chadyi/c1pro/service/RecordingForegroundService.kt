@@ -1,5 +1,6 @@
 package com.chadyi.c1pro.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -20,6 +22,7 @@ import android.os.PowerManager
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.media.VolumeProviderCompat
 import com.chadyi.c1pro.C1ProApplication
 import com.chadyi.c1pro.MainActivity
@@ -45,6 +48,7 @@ class RecordingForegroundService : Service() {
         const val ACTION_UPDATE_COUNT = "com.chadyi.c1pro.action.UPDATE_HIGHLIGHT_COUNT"
         const val EXTRA_VOLUME_KEY_ENABLED = "extra_volume_key_enabled"
         const val EXTRA_HIGHLIGHT_COUNT = "extra_highlight_count"
+        const val EXTRA_USE_BLE = "extra_use_ble"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
     }
 
@@ -91,15 +95,31 @@ class RecordingForegroundService : Service() {
             ACTION_START -> {
                 highlightCount = 0
                 val volumeKeyEnabled = intent.getBooleanExtra(EXTRA_VOLUME_KEY_ENABLED, true)
+                val useBle = intent.getBooleanExtra(EXTRA_USE_BLE, true)
                 ensureChannel()
                 val notification = buildNotification(highlightCount)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    )
+                    val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    val hasBle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    }
+                    var fgsType = 0
+                    if (useBle && hasBle) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    if ((!useBle || hasMic) && hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    if (fgsType == 0) {
+                        fgsType = if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    }
+                    try {
+                        startForeground(NOTIFICATION_ID, notification, fgsType)
+                    } catch (_: SecurityException) {
+                        try {
+                            startForeground(NOTIFICATION_ID, notification)
+                        } catch (_: Exception) {
+                        }
+                    }
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }

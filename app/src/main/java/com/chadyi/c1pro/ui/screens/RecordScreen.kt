@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,13 +79,14 @@ fun RecordScreen(
 
     val listState = rememberLazyListState()
     LaunchedEffect(liveState.finalizedSegments.size, liveState.highlights.size, liveState.partialText) {
-        val total = liveState.finalizedSegments.size + liveState.highlights.size
+        val total = liveState.finalizedSegments.size + liveState.highlights.size + if (liveState.partialText.isNotBlank()) 1 else 0
         if (total > 0) {
-            listState.animateScrollToItem(total)
+            listState.animateScrollToItem(total - 1)
         }
     }
 
     val isPenReady = telemetry.connectionState == BleConnectionState.READY
+    val isBusy = liveState.isStarting || liveState.isStopping
 
     Column(
         modifier = Modifier
@@ -105,7 +107,7 @@ fun RecordScreen(
                 onSelected = { idx ->
                     viewModel.selectLiveSource(if (idx == 0) LiveAudioSource.C1_PRO_BLE else LiveAudioSource.PHONE_MIC)
                 },
-                enabled = !liveState.isRecording,
+                enabled = !liveState.isRecording && !isBusy,
                 modifier = Modifier.width(156.dp)
             )
 
@@ -179,8 +181,8 @@ fun RecordScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val statusText = if (liveState.isRecording) liveState.asrStatus else settings.activeStreamingAsr().name
-                    val isStatusWarning = liveState.isRecording && (
+                    val statusText = if (liveState.isRecording || isBusy) liveState.asrStatus else settings.activeStreamingAsr().name
+                    val isStatusWarning = (liveState.isRecording || isBusy) && (
                         statusText.startsWith("转写提示") || statusText.startsWith("仅本地录音")
                     )
                     Text(
@@ -217,7 +219,12 @@ fun RecordScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (liveState.isRecording) "正在聆听..." else "准备就绪",
+                                text = when {
+                                    liveState.isStarting -> "正在启动录音..."
+                                    liveState.isStopping -> "正在保存录音..."
+                                    liveState.isRecording -> "正在聆听..."
+                                    else -> "准备就绪"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = AppColors.Ink
                             )
@@ -392,21 +399,32 @@ fun RecordScreen(
                 ) {
                     Surface(
                         onClick = {
-                            onRequestPermissions()
-                            viewModel.startLiveRecording()
+                            if (!isBusy) {
+                                onRequestPermissions()
+                                viewModel.startLiveRecording()
+                            }
                         },
+                        enabled = !isBusy,
                         shape = CircleShape,
-                        color = AppColors.Ink,
+                        color = if (isBusy) AppColors.TextSecondary else AppColors.Ink,
                         modifier = Modifier.size(64.dp),
                         shadowElevation = 2.dp
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = "开始录音",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "开始录音",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
                 }

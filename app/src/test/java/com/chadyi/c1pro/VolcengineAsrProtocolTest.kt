@@ -18,26 +18,30 @@ class VolcengineAsrProtocolTest {
 
     @Test
     fun buildsValidFullClientAndAudioFrames() {
-        val initFrame = VolcengineAsrProtocol.buildFullClientRequestFrame("""{"request":{"model_name":"bigmodel"}}""")
+        val initFrame = VolcengineAsrProtocol.buildFullClientRequestFrame("""{"request":{"model_name":"bigmodel"}}""", sequence = 1)
         assertEquals(0x11.toByte(), initFrame[0])
-        assertEquals(0x10.toByte(), initFrame[1])
+        assertEquals(0x11.toByte(), initFrame[1])
         assertEquals(0x11.toByte(), initFrame[2])
         assertEquals(0x00.toByte(), initFrame[3])
-        val payloadLen = ByteBuffer.wrap(initFrame, 4, 4).order(ByteOrder.BIG_ENDIAN).int
-        assertEquals(initFrame.size - 8, payloadLen)
-        val inflated = VolcengineAsrProtocol.gunzip(initFrame.copyOfRange(8, initFrame.size)).toString(Charsets.UTF_8)
+        val initSeq = ByteBuffer.wrap(initFrame, 4, 4).order(ByteOrder.BIG_ENDIAN).int
+        assertEquals(1, initSeq)
+        val payloadLen = ByteBuffer.wrap(initFrame, 8, 4).order(ByteOrder.BIG_ENDIAN).int
+        assertEquals(initFrame.size - 12, payloadLen)
+        val inflated = VolcengineAsrProtocol.gunzip(initFrame.copyOfRange(12, initFrame.size)).toString(Charsets.UTF_8)
         assertTrue(inflated.contains("bigmodel"))
 
-        val normalAudio = VolcengineAsrProtocol.buildAudioChunkFrame(ByteArray(320) { 1 }, isLast = false)
+        val normalAudio = VolcengineAsrProtocol.buildAudioChunkFrame(ByteArray(320) { 1 }, sequence = 2, isLast = false)
         assertEquals(0x11.toByte(), normalAudio[0])
-        assertEquals(0x20.toByte(), normalAudio[1])
+        assertEquals(0x21.toByte(), normalAudio[1])
         assertEquals(0x01.toByte(), normalAudio[2])
+        assertEquals(2, ByteBuffer.wrap(normalAudio, 4, 4).order(ByteOrder.BIG_ENDIAN).int)
 
-        val finalEmpty = VolcengineAsrProtocol.buildAudioChunkFrame(ByteArray(0), isLast = true)
+        val finalEmpty = VolcengineAsrProtocol.buildAudioChunkFrame(ByteArray(0), sequence = 3, isLast = true)
         assertEquals(0x11.toByte(), finalEmpty[0])
-        assertEquals(0x22.toByte(), finalEmpty[1])
+        assertEquals(0x23.toByte(), finalEmpty[1])
         assertEquals(0x00.toByte(), finalEmpty[2])
-        assertEquals(8, finalEmpty.size)
+        assertEquals(-3, ByteBuffer.wrap(finalEmpty, 4, 4).order(ByteOrder.BIG_ENDIAN).int)
+        assertEquals(12, finalEmpty.size)
     }
 
     @Test
@@ -73,12 +77,17 @@ class VolcengineAsrProtocolTest {
         assertFalse(parsed.isLast)
 
         val root = Json.parseToJsonElement(parsed.jsonText).jsonObject
-        val (_, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(root, "说话人")
+        val (_, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(root, "说话人", defaultDefinite = false)
         assertEquals(2, utterances.size)
         assertEquals("你好世界", utterances[0].text)
         assertTrue(utterances[0].definite)
         assertEquals("说话人 1", utterances[0].speakerLabel)
         assertFalse(utterances[1].definite)
+
+        // When definite field is omitted, streaming defaults to false while batch defaults to true
+        val omittedDef = Json.parseToJsonElement("""{"result":{"utterances":[{"text":"测试中","start_time":0,"end_time":500}]}}""").jsonObject
+        assertFalse(VolcengineAsrProtocol.parseUtterancesFromJson(omittedDef, "说话人", defaultDefinite = false).second[0].definite)
+        assertTrue(VolcengineAsrProtocol.parseUtterancesFromJson(omittedDef, "说话人", defaultDefinite = true).second[0].definite)
 
         // Error frame test
         val errMsg = "invalid access token".toByteArray(Charsets.UTF_8)

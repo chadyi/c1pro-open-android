@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
@@ -131,10 +133,12 @@ class C1ProBleManager(private val context: Context) {
     private var activeDownloadExpected: Int = 0
     private var downloadDeferred: CompletableDeferred<Boolean>? = null
 
-    // Session listing accumulator
+    // Session listing accumulator & serialized BLE command synchronization
+    private val bleOpMutex = Mutex()
     private val sessionsBuffer = mutableListOf<C1ProProtocol.PenRecordingSession>()
     private var recordStartDeferred: CompletableDeferred<Int?>? = null
     private var recordStopDeferred: CompletableDeferred<C1ProProtocol.BlePacket.RecordStopped?>? = null
+    private var syncFileHeadDeferred: CompletableDeferred<Boolean>? = null
     private var deleteDeferred: CompletableDeferred<Boolean>? = null
 
     init {
@@ -483,6 +487,12 @@ class C1ProBleManager(private val context: Context) {
                 }
             }
 
+            is C1ProProtocol.BlePacket.SyncFileHead -> {
+                if (activeDownloadSessionId == null) {
+                    syncFileHeadDeferred?.complete(packet.status == 0)
+                }
+            }
+
             is C1ProProtocol.BlePacket.AudioChunk -> {
                 val dlSid = activeDownloadSessionId
                 if (dlSid != null && packet.sessionId == dlSid) {
@@ -502,6 +512,7 @@ class C1ProBleManager(private val context: Context) {
                         }
                     }
                 } else if (packet.offsetBytes >= 0 && packet.payload.isNotEmpty()) {
+                    syncFileHeadDeferred?.complete(true)
                     _liveAudioChunks.tryEmit(packet)
                 }
             }
@@ -549,41 +560,80 @@ class C1ProBleManager(private val context: Context) {
         enqueueCommand(C1ProProtocol.buildTimeSync())
     }
 
-    suspend fun startLiveRecording(scene: Int = 1): Int? {
-        if (_telemetry.value.connectionState != BleConnectionState.READY) return null
-        if (_telemetry.value.uDiskMounted) return null
+    suspend fun startLiveRecording(scene: Int = 1): Int? = bleOpMutex.withLock {
+        if (_telemetry.value.connectionState != BleConnectionState.READY) return@withLock null
+        if (_telemetry.value.uDiskMounted) return@withLock null
 
-        val deferred = CompletableDeferred<Int?>()
-        recordStartDeferred = deferred
-        enqueueCommand(C1ProProtocol.buildRecordStart(mode = 1, scene = scene))
-        val sessionId = withTimeoutOrNull(6000L) { deferred.await() }
-        recordStartDeferred = null
-        if (sessionId != null) {
-            delay(150)
-            // Start continuous real-time BLE Opus push (offset=0, length=0)
-            enqueueCommand(C1ProProtocol.buildSyncFileStart(sessionId = sessionId, offsetBytes = 0, lengthBytes = 0))
+        suspend fun attemptStart(): Int? {
+            val deferred = CompletableDeferred<Int?>()
+            recordStartDeferred = deferred
+            enqueueCommand(C1ProProtocol.buildRecordStart(mode = 1, scene = scene))
+            val sid = withTimeoutOrNull(3500L) { deferred.await() }
+            recordStartDeferred = null
+            return sid
         }
-        return sessionId
+
+        var sessionId = attemptStart()
+        // If pen was stuck in an interrupted recording state, cleanly stop and retry once
+        if (sessionId == null && _telemetry.value.connectionState == BleConnectionState.READY) {
+            enqueueCommand(C1ProProtocol.buildSyncFileStop())
+            delay(150)
+            enqueueCommand(C1ProProtocol.buildRecordStop())
+            delay(400)
+            sessionId = attemptStart()
+        }
+
+        if (sessionId != null) {
+            // Give C1 Pro flash ~350 ms to create the .AVO/.WAV session before opening live stream
+            delay(350)
+            requestLiveAudioStreamLocked(sessionId)
+        }
+        return@withLock sessionId
+    }
+
+    private suspend fun requestLiveAudioStreamLocked(sessionId: Int) {
+        repeat(2) { attempt ->
+            val headDef = CompletableDeferred<Boolean>()
+            syncFileHeadDeferred = headDef
+            enqueueCommand(C1ProProtocol.buildSyncFileStart(sessionId = sessionId, offsetBytes = 0, lengthBytes = 0))
+            val acked = withTimeoutOrNull(1400L) { headDef.await() } ?: false
+            syncFileHeadDeferred = null
+            if (acked) return
+            if (attempt == 0) delay(300)
+        }
+    }
+
+    fun kickLiveAudioStream(sessionId: Int) {
+        if (_telemetry.value.connectionState != BleConnectionState.READY) return
+        enqueueCommand(C1ProProtocol.buildSyncFileStart(sessionId = sessionId, offsetBytes = 0, lengthBytes = 0))
     }
 
     suspend fun stopLiveRecording(deleteOnPen: Boolean = false): C1ProProtocol.BlePacket.RecordStopped? {
-        if (_telemetry.value.connectionState != BleConnectionState.READY) return null
-        val sid = _telemetry.value.activePenSessionId
-        enqueueCommand(C1ProProtocol.buildSyncFileStop())
-        delay(200)
-        val stopDef = CompletableDeferred<C1ProProtocol.BlePacket.RecordStopped?>()
-        recordStopDeferred = stopDef
-        enqueueCommand(C1ProProtocol.buildRecordStop())
-        val stopped = withTimeoutOrNull(5000L) { stopDef.await() }
-        recordStopDeferred = null
-        _telemetry.update { it.copy(isRecordingOnPen = false, activePenSessionId = null) }
+        var sidToPostProcess: Int? = null
+        val stopped = bleOpMutex.withLock {
+            if (_telemetry.value.connectionState != BleConnectionState.READY) return@withLock null
+            sidToPostProcess = _telemetry.value.activePenSessionId
+            enqueueCommand(C1ProProtocol.buildSyncFileStop())
+            delay(150)
+            val stopDef = CompletableDeferred<C1ProProtocol.BlePacket.RecordStopped?>()
+            recordStopDeferred = stopDef
+            enqueueCommand(C1ProProtocol.buildRecordStop())
+            val res = withTimeoutOrNull(1800L) { stopDef.await() }
+            recordStopDeferred = null
+            _telemetry.update { it.copy(isRecordingOnPen = false, activePenSessionId = null) }
+            res
+        }
 
-        if (deleteOnPen && sid != null) {
-            delay(400)
-            deletePenSession(sid)
-        } else {
-            delay(400)
-            refreshSessions()
+        // Run session list refresh / optional cleanup asynchronously so rapid restarts never block
+        val sid = sidToPostProcess
+        scope.launch {
+            delay(450)
+            if (_telemetry.value.isRecordingOnPen) return@launch
+            if (deleteOnPen && sid != null) {
+                deletePenSession(sid)
+            } else {
+                refreshSessions()
+            }
         }
         return stopped
     }

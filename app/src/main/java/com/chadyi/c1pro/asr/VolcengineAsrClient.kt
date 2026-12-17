@@ -42,6 +42,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -136,34 +137,37 @@ object VolcengineAsrProtocol {
         0x00
     )
 
-    fun buildFullClientRequestFrame(jsonPayload: String): ByteArray {
+    fun buildFullClientRequestFrame(jsonPayload: String, sequence: Int = 1): ByteArray {
         val compressed = gzip(jsonPayload.toByteArray(Charsets.UTF_8))
         val header = buildHeader(
             messageType = MSG_FULL_CLIENT_REQUEST,
-            flags = FLAG_NO_SEQ,
+            flags = FLAG_POS_SEQ,
             serialization = SERIAL_JSON,
             compression = COMPRESS_GZIP
         )
-        return ByteBuffer.allocate(header.size + 4 + compressed.size)
+        return ByteBuffer.allocate(header.size + 4 + 4 + compressed.size)
             .order(ByteOrder.BIG_ENDIAN)
             .put(header)
+            .putInt(sequence)
             .putInt(compressed.size)
             .put(compressed)
             .array()
     }
 
-    fun buildAudioChunkFrame(pcmBytes: ByteArray, isLast: Boolean = false): ByteArray {
+    fun buildAudioChunkFrame(pcmBytes: ByteArray, sequence: Int, isLast: Boolean = false): ByteArray {
         val compressed = if (pcmBytes.isNotEmpty()) gzip(pcmBytes) else ByteArray(0)
         val compression = if (compressed.isNotEmpty()) COMPRESS_GZIP else COMPRESS_NONE
+        val seqVal = if (isLast) -kotlin.math.abs(sequence).coerceAtLeast(1) else kotlin.math.abs(sequence).coerceAtLeast(1)
         val header = buildHeader(
             messageType = MSG_AUDIO_ONLY_REQUEST,
-            flags = if (isLast) FLAG_NEG_NO_SEQ else FLAG_NO_SEQ,
+            flags = if (isLast) FLAG_NEG_WITH_SEQ else FLAG_POS_SEQ,
             serialization = SERIAL_NONE,
             compression = compression
         )
-        return ByteBuffer.allocate(header.size + 4 + compressed.size)
+        return ByteBuffer.allocate(header.size + 4 + 4 + compressed.size)
             .order(ByteOrder.BIG_ENDIAN)
             .put(header)
+            .putInt(seqVal)
             .putInt(compressed.size)
             .put(compressed)
             .array()
@@ -294,6 +298,7 @@ object VolcengineAsrProtocol {
                 put("enable_punc", config.enablePunctuation)
                 put("enable_ddc", true)
                 put("show_utterances", true)
+                put("result_type", "full")
                 put("end_window_size", 800)
                 if (config.hotwords.isNotBlank()) {
                     putJsonObject("corpus") {
@@ -310,7 +315,11 @@ object VolcengineAsrProtocol {
         }.toString()
     }
 
-    fun parseUtterancesFromJson(root: JsonObject, speakerPrefix: String): Pair<String, List<VolcUtterance>> {
+    fun parseUtterancesFromJson(
+        root: JsonObject,
+        speakerPrefix: String,
+        defaultDefinite: Boolean = true
+    ): Pair<String, List<VolcUtterance>> {
         val resultObj = root["result"]?.jsonObject ?: root
         val fullText = resultObj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val uttArray = resultObj["utterances"]?.jsonArray ?: return fullText to emptyList()
@@ -321,7 +330,7 @@ object VolcengineAsrProtocol {
             if (text.isEmpty()) return@mapNotNull null
             val startMs = obj["start_time"]?.jsonPrimitive?.longOrNull ?: 0L
             val endMs = obj["end_time"]?.jsonPrimitive?.longOrNull ?: startMs
-            val definite = obj["definite"]?.jsonPrimitive?.booleanOrNull ?: true
+            val definite = obj["definite"]?.jsonPrimitive?.booleanOrNull ?: defaultDefinite
 
             val rawSpeaker = obj["additions"]?.jsonObject?.get("speaker")?.jsonPrimitive?.contentOrNull
                 ?: obj["speaker"]?.jsonPrimitive?.contentOrNull
@@ -368,6 +377,7 @@ class VolcengineRealtimeAsrClient(
     private val connectId = UUID.randomUUID().toString()
     private val readyToSend = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
+    private val seqCounter = AtomicInteger(1)
     private val pcmAccumulator = ByteArrayOutputStream()
     private val preOpenQueue = ConcurrentLinkedQueue<ByteArray>()
     private var webSocket: WebSocket? = null
@@ -386,6 +396,7 @@ class VolcengineRealtimeAsrClient(
         }
         stopped.set(false)
         readyToSend.set(false)
+        seqCounter.set(1)
         committedUtteranceCount = 0
         lastPartialText = ""
         preOpenQueue.clear()
@@ -406,7 +417,7 @@ class VolcengineRealtimeAsrClient(
         webSocket = okHttpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val initJson = VolcengineAsrProtocol.buildStreamingInitPayload(config)
-                val initFrame = VolcengineAsrProtocol.buildFullClientRequestFrame(initJson)
+                val initFrame = VolcengineAsrProtocol.buildFullClientRequestFrame(initJson, sequence = seqCounter.getAndIncrement())
                 webSocket.send(initFrame.toByteString(0, initFrame.size))
                 readyToSend.set(true)
                 _events.tryEmit(AsrEvent.Connected(config.name))
@@ -466,9 +477,16 @@ class VolcengineRealtimeAsrClient(
     private fun handleServerJson(rawJson: String, isLast: Boolean) {
         try {
             val root = json.parseToJsonElement(rawJson).jsonObject
-            val (fullText, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(root, speakerPrefix)
+            val (fullText, utterances) = VolcengineAsrProtocol.parseUtterancesFromJson(
+                root = root,
+                speakerPrefix = speakerPrefix,
+                defaultDefinite = false
+            )
 
             if (utterances.isNotEmpty()) {
+                if (utterances.size < committedUtteranceCount) {
+                    committedUtteranceCount = 0
+                }
                 // Emit newly finalized utterances once
                 while (committedUtteranceCount < utterances.size && utterances[committedUtteranceCount].definite) {
                     val u = utterances[committedUtteranceCount]
@@ -558,7 +576,8 @@ class VolcengineRealtimeAsrClient(
     }
 
     private fun sendAudioFrame(ws: WebSocket, pcm: ByteArray, isLast: Boolean) {
-        val frame = VolcengineAsrProtocol.buildAudioChunkFrame(pcm, isLast = isLast)
+        val seq = seqCounter.getAndIncrement()
+        val frame = VolcengineAsrProtocol.buildAudioChunkFrame(pcm, sequence = seq, isLast = isLast)
         ws.send(frame.toByteString(0, frame.size))
     }
 
