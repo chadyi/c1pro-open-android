@@ -137,11 +137,13 @@ class RecordingSessionCoordinator(
                 when (packet) {
                     is C1ProProtocol.BlePacket.RecordStarted -> {
                         if (packet.fromPenKey && packet.status == 0) {
-                            val hw = settingsRepository.getSettings().hardwareSettings
+                            val settings = settingsRepository.getSettings()
+                            val hw = settings.hardwareSettings
                             if (hw.autoFollowPenRecordKey) {
                                 attachFromPenButton(
                                     penSid = packet.sessionId,
-                                    autoLaunchUi = hw.autoLaunchRecordUiOnPenKey
+                                    autoLaunchUi = hw.autoLaunchRecordUiOnPenKey,
+                                    initialSettings = settings
                                 )
                             }
                         }
@@ -181,14 +183,15 @@ class RecordingSessionCoordinator(
                 bleManager.telemetry,
                 settingsRepository.settingsFlow
             ) { tel, settings ->
-                Pair(
+                Triple(
                     tel.connectionState == BleConnectionState.READY,
-                    settings.hardwareSettings.bleKeepAliveEnabled
+                    settings.hardwareSettings.bleKeepAliveEnabled,
+                    settings.workflowSettings
                 )
-            }.distinctUntilChanged().collect { (isReady, keepAlive) ->
+            }.distinctUntilChanged().collect { (isReady, keepAlive, workflow) ->
                 if (_state.value.isRecording) return@collect
                 if (isReady && keepAlive) {
-                    sendServiceAction(RecordingForegroundService.ACTION_KEEP_ALIVE_BLE, foreground = true)
+                    sendKeepAliveAction(workflow)
                 } else {
                     sendServiceAction(RecordingForegroundService.ACTION_STOP_KEEP_ALIVE, foreground = false)
                 }
@@ -210,22 +213,27 @@ class RecordingSessionCoordinator(
      * Automatically attaches the phone's recording, live ASR, and UI to a recording started by pressing
      * the physical Record button on the connected pen.
      */
-    private fun attachFromPenButton(penSid: Int, autoLaunchUi: Boolean) {
+    private fun attachFromPenButton(penSid: Int, autoLaunchUi: Boolean, initialSettings: AppSettings) {
         val snapshot = _state.value
         if (snapshot.isRecording || snapshot.isStarting || snapshot.isStopping) return
 
+        val wf = initialSettings.workflowSettings
         _state.update {
             it.copy(
                 source = LiveAudioSource.C1_PRO_BLE,
                 isStarting = true,
                 triggeredByPenButton = true,
                 errorMessage = null,
-                asrStatus = "检测到机身按键开录，正在拉起实时转写..."
+                asrStatus = if (wf.realtimeAsrEnabled) {
+                    "检测到机身按键开录，正在拉起实时转写..."
+                } else {
+                    "检测到机身按键开录，正在同步录音..."
+                }
             )
         }
 
         if (autoLaunchUi) {
-            bringRecordUiToFront()
+            bringRecordUiToFront(wf)
         } else {
             _openRecordScreenEvents.tryEmit(Unit)
         }
@@ -272,12 +280,19 @@ class RecordingSessionCoordinator(
         }
     }
 
-    private fun bringRecordUiToFront() {
+    private fun bringRecordUiToFront(workflowSettings: com.chadyi.c1pro.data.settings.RecordingWorkflowSettings) {
         _openRecordScreenEvents.tryEmit(Unit)
+        val tel = bleManager.telemetry.value
+        val triggerText = RecordingNotificationFormatter.formatPenTrigger(
+            deviceName = tel.deviceName,
+            batteryPercent = tel.batteryPercent,
+            isCharging = tel.isCharging,
+            workflowSettings = workflowSettings
+        )
         RecordingForegroundService.postPenTriggerNotification(
             context = context,
-            title = "录音笔已开始录音",
-            content = "已自动接入实时流式转写，点击立即查看字幕与重点标记"
+            title = triggerText.title,
+            content = triggerText.content
         )
         try {
             val intent = Intent(context, MainActivity::class.java).apply {
@@ -480,7 +495,7 @@ class RecordingSessionCoordinator(
         )
 
         startForegroundService(
-            enableVolumeKey = settings.highlightSettings.volumeKeyEnabled,
+            settings = settings,
             useBle = (source == LiveAudioSource.C1_PRO_BLE)
         )
         if (wf.realtimeAsrEnabled) {
@@ -762,7 +777,10 @@ class RecordingSessionCoordinator(
                         postRecordingPipeline.triggerPostRecordingAutomation(recId)
                     }
 
-                    stopForegroundService(fallbackKeepAlive = settings.hardwareSettings.bleKeepAliveEnabled)
+                    stopForegroundService(
+                        fallbackKeepAlive = settings.hardwareSettings.bleKeepAliveEnabled,
+                        settings = settings
+                    )
                     val wf = settings.workflowSettings
                     val doneMsg = when {
                         wf.autoTranscribeAfterRecord && wf.autoSummarizeAfterRecord -> "录音已保存，正在自动转写并整理..."
@@ -818,11 +836,32 @@ class RecordingSessionCoordinator(
         }
     }
 
-    private fun startForegroundService(enableVolumeKey: Boolean, useBle: Boolean) {
+    private fun sendKeepAliveAction(workflow: com.chadyi.c1pro.data.settings.RecordingWorkflowSettings) {
+        try {
+            val intent = Intent(context, RecordingForegroundService::class.java).apply {
+                action = RecordingForegroundService.ACTION_KEEP_ALIVE_BLE
+                putExtra(RecordingForegroundService.EXTRA_REALTIME_ASR_ENABLED, workflow.realtimeAsrEnabled)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_TRANSCRIBE, workflow.autoTranscribeAfterRecord)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_SUMMARIZE, workflow.autoSummarizeAfterRecord)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startForegroundService(settings: AppSettings, useBle: Boolean) {
         try {
             val intent = Intent(context, RecordingForegroundService::class.java).apply {
                 action = RecordingForegroundService.ACTION_START
-                putExtra(RecordingForegroundService.EXTRA_VOLUME_KEY_ENABLED, enableVolumeKey)
+                putExtra(RecordingForegroundService.EXTRA_VOLUME_KEY_ENABLED, settings.highlightSettings.volumeKeyEnabled)
+                putExtra(RecordingForegroundService.EXTRA_DOUBLE_TAP_ENABLED, settings.highlightSettings.doubleTapPenEnabled)
+                putExtra(RecordingForegroundService.EXTRA_REALTIME_ASR_ENABLED, settings.workflowSettings.realtimeAsrEnabled)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_TRANSCRIBE, settings.workflowSettings.autoTranscribeAfterRecord)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_SUMMARIZE, settings.workflowSettings.autoSummarizeAfterRecord)
                 putExtra(RecordingForegroundService.EXTRA_USE_BLE, useBle)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -845,11 +884,14 @@ class RecordingSessionCoordinator(
         }
     }
 
-    private fun stopForegroundService(fallbackKeepAlive: Boolean) {
+    private fun stopForegroundService(fallbackKeepAlive: Boolean, settings: AppSettings) {
         try {
             val intent = Intent(context, RecordingForegroundService::class.java).apply {
                 action = RecordingForegroundService.ACTION_STOP
                 putExtra(RecordingForegroundService.EXTRA_FALLBACK_KEEP_ALIVE, fallbackKeepAlive)
+                putExtra(RecordingForegroundService.EXTRA_REALTIME_ASR_ENABLED, settings.workflowSettings.realtimeAsrEnabled)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_TRANSCRIBE, settings.workflowSettings.autoTranscribeAfterRecord)
+                putExtra(RecordingForegroundService.EXTRA_AUTO_SUMMARIZE, settings.workflowSettings.autoSummarizeAfterRecord)
             }
             context.startService(intent)
         } catch (_: Exception) {

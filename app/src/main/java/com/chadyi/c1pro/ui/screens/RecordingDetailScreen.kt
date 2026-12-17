@@ -491,7 +491,7 @@ fun RecordingDetailScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "暂无重点标记。录音中按音量键或回听时随时点上方添加。",
+                                        text = "暂无重点标记",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = AppColors.TextTertiary
                                     )

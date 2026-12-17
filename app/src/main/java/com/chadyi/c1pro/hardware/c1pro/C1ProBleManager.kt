@@ -564,6 +564,12 @@ class C1ProBleManager(private val context: Context) {
         enqueueCommand(C1ProProtocol.buildGetRecSessions())
     }
 
+    fun refreshBattery() {
+        if (_telemetry.value.connectionState != BleConnectionState.READY) return
+        if (activeDownloadSessionId != null) return
+        enqueueCommand(C1ProProtocol.buildGetBatteryStatus())
+    }
+
     fun updatePenSettings(recLed: Int, recScene: Int, recMode: Int) {
         if (_telemetry.value.connectionState != BleConnectionState.READY) return
         enqueueCommand(C1ProProtocol.buildUpdateCommonSettings(recLed, recScene, recMode))
