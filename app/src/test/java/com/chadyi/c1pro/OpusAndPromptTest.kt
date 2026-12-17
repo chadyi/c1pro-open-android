@@ -124,7 +124,7 @@ class OpusAndPromptTest {
             durationMs = 9 * 3600 * 1000L + 15 * 60 * 1000L
         )
         val segments = listOf(
-            TranscriptSegmentEntity(2L, 2L, 3 * 3600 * 1000L + 120_000L, 3 * 3600 * 1000L + 140_000L, "下午三点前把方案发给王总", true, "我")
+            TranscriptSegmentEntity(2L, 2L, 3 * 3600 * 1000L + 120_000L, 3 * 3600 * 1000L + 140_000L, "下午三点前把方案发给王总", true, null, "我")
         )
         val highlights = listOf(
             HighlightEntity(2L, 2L, 3 * 3600 * 1000L + 125_000L, "待办事项", "发方案", "VOLUME_KEY")
