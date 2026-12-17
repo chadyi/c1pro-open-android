@@ -94,7 +94,8 @@ class RecordingSessionCoordinator(
     private val bleManager: C1ProBleManager,
     private val externalAudioManager: ExternalAudioInputManager,
     private val localOfflineAsrEngine: LocalOfflineAsrEngine,
-    private val localVoiceprintEngine: LocalVoiceprintEngine
+    private val localVoiceprintEngine: LocalVoiceprintEngine,
+    private val postRecordingPipeline: PostRecordingPipeline
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionMutex = Mutex()
@@ -432,21 +433,39 @@ class RecordingSessionCoordinator(
         avoStream = avoFile?.let { FileOutputStream(it) }
         opusDecoder = OpusFrameDecoder()
         bleChunkCounter.set(0)
+        val wf = settings.workflowSettings
         val pre = settings.audioPreprocessSettings
-        audioPreprocessor = AudioPreprocessor(
-            AudioPreprocessConfig(
-                highPassEnabled = pre.highPassEnabled,
-                agcEnabled = pre.agcEnabled,
-                fixedGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.fixedGainDb else pre.fixedGainDb.coerceAtMost(3f),
-                maxAgcGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.maxAgcGainDb else pre.maxAgcGainDb.coerceAtMost(16f)
+        audioPreprocessor = if (wf.realtimeAsrEnabled) {
+            AudioPreprocessor(
+                AudioPreprocessConfig(
+                    highPassEnabled = pre.highPassEnabled,
+                    agcEnabled = pre.agcEnabled,
+                    fixedGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.fixedGainDb else pre.fixedGainDb.coerceAtMost(3f),
+                    maxAgcGainDb = if (source == LiveAudioSource.C1_PRO_BLE) pre.maxAgcGainDb else pre.maxAgcGainDb.coerceAtMost(16f)
+                )
             )
-        )
+        } else {
+            null
+        }
         doubleTapDetector = if (settings.highlightSettings.doubleTapPenEnabled) {
             DoubleTapDetector(settings.highlightSettings.doubleTapSensitivity)
         } else {
             null
         }
         startWallClockMs = System.currentTimeMillis()
+
+        val initialStatus = when {
+            !wf.realtimeAsrEnabled && wf.autoTranscribeAfterRecord && wf.autoSummarizeAfterRecord ->
+                "仅录音 · 录完自动转写并整理"
+            !wf.realtimeAsrEnabled && wf.autoTranscribeAfterRecord ->
+                "仅录音 · 录完自动转写"
+            !wf.realtimeAsrEnabled ->
+                "仅录音（已关闭实时转写）"
+            triggeredByPen ->
+                "机身按键已触发 · 正在连接转写..."
+            else ->
+                "正在连接实时转写..."
+        }
 
         _state.value = LiveRecordingUiState(
             isRecording = true,
@@ -457,14 +476,16 @@ class RecordingSessionCoordinator(
             activeInputLabel = inputLabel,
             triggeredByPenButton = triggeredByPen,
             elapsedMs = 0L,
-            asrStatus = if (triggeredByPen) "机身按键已触发 · 正在连接转写..." else "正在连接实时转写..."
+            asrStatus = initialStatus
         )
 
         startForegroundService(
             enableVolumeKey = settings.highlightSettings.volumeKeyEnabled,
             useBle = (source == LiveAudioSource.C1_PRO_BLE)
         )
-        startStreamingAsr(recordingId, settings)
+        if (wf.realtimeAsrEnabled) {
+            startStreamingAsr(recordingId, settings)
+        }
         startAudioPipeline(source, settings.hardwareSettings.channelMode, penSid, preferredExternal)
         startTimer(recordingId)
     }
@@ -738,9 +759,17 @@ class RecordingSessionCoordinator(
 
                     if (recId != null) {
                         db.recordingDao().updateProgress(recId, finalDuration, "DONE")
+                        postRecordingPipeline.triggerPostRecordingAutomation(recId)
                     }
 
                     stopForegroundService(fallbackKeepAlive = settings.hardwareSettings.bleKeepAliveEnabled)
+                    val wf = settings.workflowSettings
+                    val doneMsg = when {
+                        wf.autoTranscribeAfterRecord && wf.autoSummarizeAfterRecord -> "录音已保存，正在自动转写并整理..."
+                        wf.autoTranscribeAfterRecord -> "录音已保存，正在自动转写..."
+                        wf.autoSummarizeAfterRecord -> "录音已保存，正在自动整理..."
+                        else -> "录音已保存"
+                    }
                     _state.update {
                         it.copy(
                             isRecording = false,
@@ -748,7 +777,7 @@ class RecordingSessionCoordinator(
                             triggeredByPenButton = false,
                             elapsedMs = finalDuration,
                             partialText = "",
-                            asrStatus = "录音已保存"
+                            asrStatus = doneMsg
                         )
                     }
                     onFinished?.invoke(recId)

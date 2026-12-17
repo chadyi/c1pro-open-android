@@ -255,7 +255,19 @@ private fun RecordingRow(
                         textColor = AppColors.HighlightAmber
                     )
                 }
-                if (item.hasSummary) {
+                if (item.status == "TRANSCRIBING") {
+                    PillTag(
+                        text = "转写中",
+                        bgColor = AppColors.LinkBlueBg,
+                        textColor = AppColors.LinkBlue
+                    )
+                } else if (item.status == "SUMMARIZING") {
+                    PillTag(
+                        text = "整理中",
+                        bgColor = AppColors.SuccessGreenBg,
+                        textColor = AppColors.SuccessGreen
+                    )
+                } else if (item.hasSummary) {
                     PillTag(
                         text = "纪要",
                         bgColor = AppColors.LinkBlueBg,

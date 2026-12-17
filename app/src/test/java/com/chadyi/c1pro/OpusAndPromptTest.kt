@@ -135,4 +135,20 @@ class OpusAndPromptTest {
         assertTrue(prompt.contains("全天事件时间线"))
         assertTrue(prompt.contains("我需要执行 / 答应别人的事"))
     }
+
+    @Test
+    fun workflowSettings_supportsDisablingRealtimeAndEnablingPostRecordAutomation() {
+        val custom = AppSettings(
+            workflowSettings = com.chadyi.c1pro.data.settings.RecordingWorkflowSettings(
+                realtimeAsrEnabled = false,
+                autoTranscribeAfterRecord = true,
+                autoSummarizeAfterRecord = true
+            )
+        )
+        val json = SettingsRepository.jsonCodec.encodeToString(custom)
+        val decoded = SettingsRepository.jsonCodec.decodeFromString<AppSettings>(json)
+        assertEquals(false, decoded.workflowSettings.realtimeAsrEnabled)
+        assertEquals(true, decoded.workflowSettings.autoTranscribeAfterRecord)
+        assertEquals(true, decoded.workflowSettings.autoSummarizeAfterRecord)
+    }
 }

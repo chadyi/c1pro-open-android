@@ -205,10 +205,18 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                 onClick = { currentPageName = SettingsPage.LLM.name }
                             )
                             InsetDivider()
+                            val wf = settings.workflowSettings
+                            val asrModeLabel = when {
+                                wf.realtimeAsrEnabled && wf.autoSummarizeAfterRecord -> "实时+自动整理"
+                                wf.realtimeAsrEnabled -> "实时转写"
+                                wf.autoTranscribeAfterRecord && wf.autoSummarizeAfterRecord -> "录后转写+整理"
+                                wf.autoTranscribeAfterRecord -> "录后转写"
+                                else -> "仅录音"
+                            }
                             GroupedNavRow(
                                 icon = Icons.Outlined.GraphicEq,
                                 title = "语音转写引擎",
-                                subtitle = settings.activeStreamingAsr().name,
+                                valueText = asrModeLabel,
                                 onClick = { currentPageName = SettingsPage.ASR.name }
                             )
                             InsetDivider()
@@ -313,16 +321,48 @@ fun SettingsScreen(viewModel: AppViewModel) {
 
             // ---- SUB-PAGE: ASR ENGINES ----
             SettingsPage.ASR -> {
+                val wf = settings.workflowSettings
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     item {
-                        GroupedSection(
-                            title = "流式实时引擎 & 离线批量引擎",
-                            footer = "推荐：零费用离线选「本地离线模型」；中文高精度云端推荐火山引擎豆包大模型（SAUC 实时流式 + AUC Flash 极速文件）、阿里云 DashScope 或 Deepgram。"
-                        ) {
+                        GroupedSection(title = "录音与转写流程") {
+                            GroupedSwitchRow(
+                                title = "录音中实时流式转写",
+                                checked = wf.realtimeAsrEnabled,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(workflowSettings = it.workflowSettings.copy(realtimeAsrEnabled = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "录音结束后自动转写",
+                                checked = wf.autoTranscribeAfterRecord,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(workflowSettings = it.workflowSettings.copy(autoTranscribeAfterRecord = v))
+                                    }
+                                }
+                            )
+                            InsetDivider()
+                            GroupedSwitchRow(
+                                title = "转写完成后自动 AI 整理",
+                                checked = wf.autoSummarizeAfterRecord,
+                                onCheckedChange = { v ->
+                                    viewModel.updateAppSettings {
+                                        it.copy(workflowSettings = it.workflowSettings.copy(autoSummarizeAfterRecord = v))
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "流式实时引擎 & 离线批量引擎") {
                             settings.asrProviders.forEachIndexed { idx, asr ->
                                 if (idx > 0) InsetDivider()
                                 val isStream = asr.id == settings.activeStreamingAsrId

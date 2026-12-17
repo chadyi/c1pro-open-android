@@ -256,6 +256,23 @@ fun RecordingDetailScreen(
                             }
                         }
 
+                        if (batchState.recordingId == recordingId && batchState.isRunning) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "正在自动转写 ${(batchState.progress * 100).toInt()}%...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppColors.LinkBlue
+                                )
+                                LinearProgressIndicator(
+                                    progress = { batchState.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = AppColors.LinkBlue
+                                )
+                            }
+                        }
+
                         if (isGeneratingHere) {
                             LinearProgressIndicator(
                                 modifier = Modifier

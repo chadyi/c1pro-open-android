@@ -7,8 +7,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chadyi.c1pro.C1ProApplication
-import com.chadyi.c1pro.asr.BatchAsrTranscriber
-import com.chadyi.c1pro.asr.VolcengineFlashBatchTranscriber
 import com.chadyi.c1pro.audio.AudioPreprocessConfig
 import com.chadyi.c1pro.audio.PlaybackState
 import com.chadyi.c1pro.audio.WavFileWriter
@@ -18,7 +16,6 @@ import com.chadyi.c1pro.data.db.RecordingListItem
 import com.chadyi.c1pro.data.db.SpeakerProfileEntity
 import com.chadyi.c1pro.data.db.TranscriptSegmentEntity
 import com.chadyi.c1pro.data.settings.AppSettings
-import com.chadyi.c1pro.data.settings.AsrEngineType
 import com.chadyi.c1pro.data.settings.AsrProviderConfig
 import com.chadyi.c1pro.data.settings.LlmProviderConfig
 import com.chadyi.c1pro.data.settings.PromptTemplate
@@ -34,10 +31,11 @@ import com.chadyi.c1pro.llm.HighlightPromptBuilder
 import com.chadyi.c1pro.localmodel.ModelCatalog
 import com.chadyi.c1pro.localmodel.ModelInstallStatus
 import com.chadyi.c1pro.localmodel.VoiceprintMath
+import com.chadyi.c1pro.service.BatchTranscribeState
 import com.chadyi.c1pro.service.LiveAudioSource
 import com.chadyi.c1pro.service.LiveRecordingUiState
+import com.chadyi.c1pro.service.SummaryGenerationState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.Flow
@@ -47,27 +45,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-data class SummaryGenerationState(
-    val recordingId: Long? = null,
-    val isGenerating: Boolean = false,
-    val streamingText: String = "",
-    val error: String? = null
-)
-
-data class BatchTranscribeState(
-    val recordingId: Long? = null,
-    val isRunning: Boolean = false,
-    val progress: Float = 0f,
-    val error: String? = null
-)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -83,6 +66,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val localModelManager = app.localModelManager
     private val localVoiceprintEngine = app.localVoiceprintEngine
     private val localOfflineAsrEngine = app.localOfflineAsrEngine
+    private val postRecordingPipeline = app.postRecordingPipeline
     val audioPlayer = app.audioPlayer
     private val coordinator = app.sessionCoordinator
 
@@ -107,11 +91,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val speakerProfiles: StateFlow<List<SpeakerProfileEntity>> = db.speakerProfileDao().observeProfiles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _summaryState = MutableStateFlow(SummaryGenerationState())
-    val summaryState: StateFlow<SummaryGenerationState> = _summaryState.asStateFlow()
-
-    private val _batchTranscribeState = MutableStateFlow(BatchTranscribeState())
-    val batchTranscribeState: StateFlow<BatchTranscribeState> = _batchTranscribeState.asStateFlow()
+    val summaryState: StateFlow<SummaryGenerationState> = postRecordingPipeline.summaryState
+    val batchTranscribeState: StateFlow<BatchTranscribeState> = postRecordingPipeline.batchTranscribeState
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -125,9 +106,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _enrollCountdownSec = MutableStateFlow(0)
     val enrollCountdownSec: StateFlow<Int> = _enrollCountdownSec.asStateFlow()
 
-    private var summaryJob: Job? = null
-
     init {
+        viewModelScope.launch {
+            postRecordingPipeline.events.collect { msg ->
+                showToast(msg)
+            }
+        }
         viewModelScope.launch {
             bleManager.penEvents.collect { pkt ->
                 if (pkt is C1ProProtocol.BlePacket.WifiOpenIndication) {
@@ -464,173 +448,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Batch Offline Transcription ----
+    // ---- Batch Offline Transcription & Streaming AI Summary (Delegated to PostRecordingPipeline) ----
 
     fun transcribeRecordingOffline(recordingId: Long) {
-        if (_batchTranscribeState.value.isRunning) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
-            val wavFile = File(rec.wavFilePath)
-            val curSettings = settings.value
-            val cfg = curSettings.activeBatchAsr()
-
-            _batchTranscribeState.value = BatchTranscribeState(
-                recordingId = recordingId,
-                isRunning = true,
-                progress = 0.05f
-            )
-            db.recordingDao().updateProgress(recordingId, rec.durationMs, "TRANSCRIBING")
-
-            val pre = curSettings.audioPreprocessSettings
-            val preConfig = AudioPreprocessConfig(
-                highPassEnabled = pre.highPassEnabled,
-                agcEnabled = pre.agcEnabled,
-                fixedGainDb = pre.fixedGainDb,
-                maxAgcGainDb = pre.maxAgcGainDb
-            )
-            val result = when (cfg.engineType) {
-                AsrEngineType.LOCAL_SHERPA_OFFLINE -> {
-                    val profiles = db.speakerProfileDao().getAllProfiles()
-                    localOfflineAsrEngine.transcribeWavFileLocally(
-                        wavFile = wavFile,
-                        asrModelId = curSettings.localModelSettings.activeOfflineAsrModelId,
-                        language = curSettings.localModelSettings.offlineLanguage,
-                        vadThreshold = pre.vadThreshold,
-                        preprocessConfig = preConfig,
-                        enableVoiceprint = curSettings.speakerSettings.localVoiceprintEnabled,
-                        voiceprintModelId = curSettings.localModelSettings.activeVoiceprintModelId,
-                        enrolledProfiles = profiles,
-                        voiceprintThreshold = curSettings.speakerSettings.voiceprintSimilarityThreshold,
-                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
-                        onProgress = { p -> _batchTranscribeState.update { it.copy(progress = p) } }
-                    )
-                }
-
-                AsrEngineType.VOLCENGINE_FLASH_BATCH -> {
-                    VolcengineFlashBatchTranscriber.transcribeWavFile(
-                        config = cfg,
-                        wavFile = wavFile,
-                        speakerPrefix = curSettings.speakerSettings.defaultSpeakerPrefix,
-                        preprocessConfig = preConfig
-                    ) { p ->
-                        _batchTranscribeState.update { it.copy(progress = p) }
-                    }
-                }
-
-                else -> {
-                    BatchAsrTranscriber.transcribeWavFile(cfg, wavFile, preprocessConfig = preConfig) { p ->
-                        _batchTranscribeState.update { it.copy(progress = p) }
-                    }
-                }
-            }
-
-            result.fold(
-                onSuccess = { segments ->
-                    db.transcriptDao().deleteForRecording(recordingId)
-                    db.transcriptDao().insertAll(
-                        segments.map {
-                            TranscriptSegmentEntity(
-                                recordingId = recordingId,
-                                startMs = it.startMs,
-                                endMs = it.endMs,
-                                text = it.text,
-                                isFinal = true,
-                                speakerLabel = it.speakerLabel
-                            )
-                        }
-                    )
-                    db.recordingDao().updateProgress(recordingId, rec.durationMs, "DONE")
-                    _batchTranscribeState.value = BatchTranscribeState()
-                    showToast("离线转写完成，共 ${segments.size} 段")
-                },
-                onFailure = { err ->
-                    db.recordingDao().updateProgress(recordingId, rec.durationMs, "DONE")
-                    _batchTranscribeState.value = BatchTranscribeState(
-                        recordingId = recordingId,
-                        isRunning = false,
-                        error = err.message ?: "转写失败"
-                    )
-                    showToast("转写失败：${err.message}")
-                }
-            )
-        }
+        postRecordingPipeline.transcribeRecordingOffline(recordingId)
     }
 
-    // ---- Streaming AI Meeting Summary ----
-
     fun generateSummary(recordingId: Long, templateId: String? = null) {
-        summaryJob?.cancel()
-        summaryJob = viewModelScope.launch(Dispatchers.IO) {
-            val rec = db.recordingDao().getRecordingById(recordingId) ?: return@launch
-            val segments = db.transcriptDao().getSegments(recordingId)
-            val highlights = db.highlightDao().getHighlights(recordingId)
-            val currentSettings = settings.value
-            val provider = currentSettings.activeLlmProvider()
-            val template = templateId?.let { tid ->
-                currentSettings.promptTemplates.firstOrNull { it.id == tid }
-            } ?: currentSettings.activeTemplate()
-
-            if (segments.isEmpty() && highlights.isEmpty()) {
-                _summaryState.value = SummaryGenerationState(
-                    recordingId = recordingId,
-                    isGenerating = false,
-                    error = "当前录音还没有转写文本，请先执行「离线转写」或开启实时流式转写"
-                )
-                return@launch
-            }
-
-            val userPrompt = HighlightPromptBuilder.buildUserPrompt(
-                recording = rec,
-                segments = segments,
-                highlights = highlights,
-                template = template,
-                settings = currentSettings
-            )
-
-            _summaryState.value = SummaryGenerationState(
-                recordingId = recordingId,
-                isGenerating = true,
-                streamingText = "",
-                error = null
-            )
-
-            val acc = StringBuilder()
-            try {
-                llmClient.streamCompletion(
-                    provider = provider,
-                    systemPrompt = currentSettings.globalSystemPrompt,
-                    userPrompt = userPrompt
-                ).collect { delta ->
-                    acc.append(delta)
-                    _summaryState.update { it.copy(streamingText = acc.toString()) }
-                }
-                val finalMd = acc.toString().trim()
-                db.recordingDao().updateSummary(
-                    id = recordingId,
-                    markdown = finalMd,
-                    templateId = template.id,
-                    model = "${provider.name} / ${provider.model}"
-                )
-                _summaryState.value = SummaryGenerationState(
-                    recordingId = recordingId,
-                    isGenerating = false,
-                    streamingText = finalMd
-                )
-                showToast("AI 会议纪要生成完成")
-            } catch (e: Exception) {
-                _summaryState.value = SummaryGenerationState(
-                    recordingId = recordingId,
-                    isGenerating = false,
-                    streamingText = acc.toString(),
-                    error = e.message ?: "生成失败"
-                )
-            }
-        }
+        postRecordingPipeline.generateSummary(recordingId, templateId)
     }
 
     fun cancelSummaryGeneration() {
-        summaryJob?.cancel()
-        _summaryState.update { it.copy(isGenerating = false) }
+        postRecordingPipeline.cancelSummaryGeneration()
     }
 
     suspend fun buildShareMarkdownIntent(recordingId: Long): Intent? = withContext(Dispatchers.IO) {

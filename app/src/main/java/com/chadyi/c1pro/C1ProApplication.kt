@@ -13,6 +13,7 @@ import com.chadyi.c1pro.llm.LlmClient
 import com.chadyi.c1pro.localmodel.LocalModelManager
 import com.chadyi.c1pro.localmodel.LocalOfflineAsrEngine
 import com.chadyi.c1pro.localmodel.LocalVoiceprintEngine
+import com.chadyi.c1pro.service.PostRecordingPipeline
 import com.chadyi.c1pro.service.RecordingSessionCoordinator
 
 class C1ProApplication : Application() {
@@ -40,6 +41,8 @@ class C1ProApplication : Application() {
         private set
     lateinit var localOfflineAsrEngine: LocalOfflineAsrEngine
         private set
+    lateinit var postRecordingPipeline: PostRecordingPipeline
+        private set
     lateinit var sessionCoordinator: RecordingSessionCoordinator
         private set
 
@@ -57,6 +60,12 @@ class C1ProApplication : Application() {
         localModelManager = LocalModelManager(this)
         localVoiceprintEngine = LocalVoiceprintEngine(localModelManager)
         localOfflineAsrEngine = LocalOfflineAsrEngine(localModelManager, localVoiceprintEngine)
+        postRecordingPipeline = PostRecordingPipeline(
+            db = database,
+            settingsRepository = settingsRepository,
+            localOfflineAsrEngine = localOfflineAsrEngine,
+            llmClient = llmClient
+        )
         sessionCoordinator = RecordingSessionCoordinator(
             context = this,
             db = database,
@@ -64,7 +73,8 @@ class C1ProApplication : Application() {
             bleManager = bleManager,
             externalAudioManager = externalAudioManager,
             localOfflineAsrEngine = localOfflineAsrEngine,
-            localVoiceprintEngine = localVoiceprintEngine
+            localVoiceprintEngine = localVoiceprintEngine,
+            postRecordingPipeline = postRecordingPipeline
         )
     }
 }

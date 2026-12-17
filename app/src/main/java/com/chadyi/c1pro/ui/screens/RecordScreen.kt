@@ -201,7 +201,14 @@ fun RecordScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val statusText = if (liveState.isRecording || isBusy) liveState.asrStatus else settings.activeStreamingAsr().name
+                    val wf = settings.workflowSettings
+                    val idleStatusText = when {
+                        wf.realtimeAsrEnabled -> settings.activeStreamingAsr().name
+                        wf.autoTranscribeAfterRecord && wf.autoSummarizeAfterRecord -> "录后自动转写并整理 · ${settings.activeBatchAsr().name}"
+                        wf.autoTranscribeAfterRecord -> "录后自动转写 · ${settings.activeBatchAsr().name}"
+                        else -> "仅录原始音频（已关闭实时转写）"
+                    }
+                    val statusText = if (liveState.isRecording || isBusy) liveState.asrStatus else idleStatusText
                     val isStatusWarning = (liveState.isRecording || isBusy) && (
                         statusText.startsWith("转写提示") || statusText.startsWith("仅本地录音")
                     )
@@ -213,6 +220,23 @@ fun RecordScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (!liveState.isRecording && !isBusy) {
+                        Spacer(Modifier.width(8.dp))
+                        PillTag(
+                            text = if (wf.realtimeAsrEnabled) "实时转写 开" else "仅录原声",
+                            bgColor = if (wf.realtimeAsrEnabled) AppColors.Ink else AppColors.SurfaceMuted,
+                            textColor = if (wf.realtimeAsrEnabled) Color.White else AppColors.TextSecondary,
+                            onClick = {
+                                viewModel.updateAppSettings { cur ->
+                                    cur.copy(
+                                        workflowSettings = cur.workflowSettings.copy(
+                                            realtimeAsrEnabled = !cur.workflowSettings.realtimeAsrEnabled
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
                     if (liveState.triggeredByPenButton) {
                         Spacer(Modifier.width(6.dp))
                         PillTag(

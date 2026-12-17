@@ -129,6 +129,13 @@ data class ExportSettings(
 )
 
 @Serializable
+data class RecordingWorkflowSettings(
+    val realtimeAsrEnabled: Boolean = true,
+    val autoTranscribeAfterRecord: Boolean = false,
+    val autoSummarizeAfterRecord: Boolean = false
+)
+
+@Serializable
 data class AppSettings(
     val schemaVersion: Int = 4,
     val llmProviders: List<LlmProviderConfig> = DefaultPresets.llmProviders(),
@@ -145,7 +152,8 @@ data class AppSettings(
     val audioPreprocessSettings: AudioPreprocessSettings = AudioPreprocessSettings(),
     val localModelSettings: LocalModelSettings = LocalModelSettings(),
     val speakerSettings: SpeakerSettings = SpeakerSettings(),
-    val exportSettings: ExportSettings = ExportSettings()
+    val exportSettings: ExportSettings = ExportSettings(),
+    val workflowSettings: RecordingWorkflowSettings = RecordingWorkflowSettings()
 ) {
     fun activeLlmProvider(): LlmProviderConfig =
         llmProviders.firstOrNull { it.id == activeLlmProviderId } ?: llmProviders.first()
