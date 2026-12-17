@@ -74,8 +74,9 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/c1pro-open-debug.apk
           cp app/build/outputs/apk/release/app-release.apk dist/c1pro-open-release.apk
           ls -lh dist/
-          CERT_INFO=$(keytool -printcert -jarfile dist/c1pro-open-release.apk)
-          echo "$CERT_INFO" | grep -E "Owner:|SHA256:"
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+          CERT_INFO=$("$APKSIGNER" verify --print-certs dist/c1pro-open-release.apk)
+          echo "$CERT_INFO"
           if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
             echo "ERROR: Release APK unexpectedly signed with debug keystore!"
             exit 1
